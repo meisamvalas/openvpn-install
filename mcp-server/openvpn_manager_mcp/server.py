@@ -6,6 +6,7 @@ No arbitrary shell command or caller-provided executable is accepted.
 """
 from __future__ import annotations
 
+import hashlib
 import hmac
 import ipaddress
 import json
@@ -96,6 +97,15 @@ def _service_units() -> list[str]:
     family = "openvpn-server@" if any(u.startswith("openvpn-server@") for u in available) else "openvpn@"
     selected = [u for u in available if u.startswith(family)]
     return selected or candidates[:1]
+
+
+def _config_fingerprint() -> str:
+    digest = hashlib.sha256()
+    for path in (OPENVPN_DIR / "server.conf", OPENVPN_DIR / "server-tcp.conf"):
+        if path.is_file():
+            digest.update(path.name.encode("utf-8"))
+            digest.update(path.read_bytes())
+    return digest.hexdigest()
 
 
 def _safe_config() -> dict[str, Any]:
@@ -215,6 +225,7 @@ def openvpn_propose_action(
             if value not in ("full", "split"):
                 raise ValueError("Routing mode must be 'full' or 'split'.")
             args["value"] = value
+            args["config_fingerprint"] = _config_fingerprint()
         elif action == "set_dns":
             try:
                 first = str(ipaddress.IPv4Address(value.strip()))
@@ -225,6 +236,7 @@ def openvpn_propose_action(
                 raise ValueError("Primary and secondary DNS addresses must be different.")
             args["value"] = first
             args["secondary_value"] = second
+            args["config_fingerprint"] = _config_fingerprint()
         elif action == "set_client_limit":
             if not re.fullmatch(r"[0-9]{1,4}", value) or not 1 <= int(value) <= 1000:
                 raise ValueError("Client connection limit must be an integer from 1 to 1000.")
@@ -291,18 +303,22 @@ def openvpn_approve_action(plan_id: str, approval_phrase: str) -> str:
             PLANS.pop(plan_id, None)
             return "Approval rejected: OpenVPN service units changed since proposal."
         argv = ["sudo", "-n", ACTION_WRAPPER, "restart", ",".join(units)]
-    elif action == "set_routing":
-        if args.get("value") not in ("full", "split"):
-            return "Approval rejected: invalid routing mode in plan."
-        argv = ["sudo", "-n", ACTION_WRAPPER, "set-routing", args["value"]]
-    elif action == "set_dns":
-        try:
-            ipaddress.IPv4Address(args["value"])
-            if args.get("secondary_value"):
-                ipaddress.IPv4Address(args["secondary_value"])
-        except ipaddress.AddressValueError:
-            return "Approval rejected: invalid DNS address in plan."
-        argv = ["sudo", "-n", ACTION_WRAPPER, "set-dns", args["value"], args.get("secondary_value", "")]
+    elif action in ("set_routing", "set_dns"):
+        if not hmac.compare_digest(args.get("config_fingerprint", ""), _config_fingerprint()):
+            PLANS.pop(plan_id, None)
+            return "Approval rejected: server configuration changed after the proposal; prepare a new action."
+        if action == "set_routing":
+            if args.get("value") not in ("full", "split"):
+                return "Approval rejected: invalid routing mode in plan."
+            argv = ["sudo", "-n", ACTION_WRAPPER, "set-routing", args["value"]]
+        else:
+            try:
+                ipaddress.IPv4Address(args["value"])
+                if args.get("secondary_value"):
+                    ipaddress.IPv4Address(args["secondary_value"])
+            except ipaddress.AddressValueError:
+                return "Approval rejected: invalid DNS address in plan."
+            argv = ["sudo", "-n", ACTION_WRAPPER, "set-dns", args["value"], args.get("secondary_value", "")]
     else:
         return "Approval rejected: unsupported action."
     PLANS.pop(plan_id, None)
