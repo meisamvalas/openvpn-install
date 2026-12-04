@@ -23,7 +23,7 @@ jobs:
         run: bash -n openvpn-install.sh
       - name: Smoke-test command-line arguments
         run: |
-          bash openvpn-install.sh --help > /tmp/openvpn-help.txt
+          bash openvpn-install.sh --help > /tmp/openvpn-help.txt 2>&1
           grep -q -- '--addclient' /tmp/openvpn-help.txt
           if bash openvpn-install.sh --port >/dev/null 2>&1; then
             echo "Missing --port value was incorrectly accepted."
