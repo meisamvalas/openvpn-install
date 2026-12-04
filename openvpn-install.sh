@@ -1068,6 +1068,7 @@ ensure_client_control_scripts() {
 	mkdir -p "$base/client-limit-state" "$base/client-limits"
 	chown root:"$group_name" "$base/client-limit-state" "$base/client-limits"
 	chmod 770 "$base/client-limit-state" "$base/client-limits"
+
 	cat > "$base/client-auth-verify.sh" <<'AUTH_EOF'
 #!/bin/bash
 set -eu
@@ -1076,14 +1077,72 @@ cn="\${common_name:-}"
 [ -n "$cn" ] && [ -r "$db" ] && [ -r "$1" ] || exit 1
 username=$(sed -n '1p' "$1")
 password=$(sed -n '2p' "$1")
-record=$(awk -F '\t' -v cn="$cn" '$1 == cn { print $2 "\t" $3; exit }' "$db")
-[ -n "$record" ] || exit 1
-IFS="$(printf '\t')" read -r expected_user expected_hash <<EOF
-$record
-EOF
+expected_user=$(awk -F '\t' -v cn="$cn" '$1 == cn { print $2; exit }' "$db")
+expected_hash=$(awk -F '\t' -v cn="$cn" '$1 == cn { print $3; exit }' "$db")
+[ -n "$expected_user" ] && [ -n "$expected_hash" ] || exit 1
 [ "$username" = "$expected_user" ] || exit 1
-salt=$(printf '%s' "$expected_hash" | cut -d '
-	# Generate server.conf
+salt=$(printf '%s' "$expected_hash" | cut -d '$' -f 3)
+[ -n "$salt" ] || exit 1
+actual_hash=$(printf '%s' "$password" | openssl passwd -6 -salt "$salt") || exit 1
+[ "$actual_hash" = "$expected_hash" ]
+AUTH_EOF
+
+	cat > "$base/client-connect.sh" <<'CONNECT_EOF'
+#!/bin/bash
+set -eu
+base="/etc/openvpn/server"
+cn="\${common_name:-}"
+case "$cn" in ''|*[!A-Za-z0-9_-]*) exit 1 ;; esac
+session=$(printf '%s' "\${trusted_ip:-unknown}_\${trusted_port:-0}" | tr -c 'A-Za-z0-9_.-' '_')
+state="$base/client-limit-state"
+limits="$base/client-limits"
+exec 9>"$state/lock"
+flock -x 9
+limit=1
+if [ -r "$limits/$cn" ]; then
+	limit=$(cat "$limits/$cn")
+fi
+[[ "$limit" =~ ^[1-9][0-9]*$ ]] || exit 1
+marker="$state/$cn.$session.session"
+count=$(find "$state" -maxdepth 1 -type f -name "$cn.*.session" | wc -l)
+if [ ! -e "$marker" ] && [ "$count" -ge "$limit" ]; then
+	exit 1
+fi
+: > "$marker"
+CONNECT_EOF
+
+	cat > "$base/client-disconnect.sh" <<'DISCONNECT_EOF'
+#!/bin/bash
+set -eu
+cn="\${common_name:-}"
+case "$cn" in ''|*[!A-Za-z0-9_-]*) exit 0 ;; esac
+session=$(printf '%s' "\${trusted_ip:-unknown}_\${trusted_port:-0}" | tr -c 'A-Za-z0-9_.-' '_')
+state="/etc/openvpn/server/client-limit-state"
+exec 9>"$state/lock"
+flock -x 9
+rm -f "$state/$cn.$session.session"
+DISCONNECT_EOF
+
+	chown root:root "$base/client-auth-verify.sh" "$base/client-connect.sh" "$base/client-disconnect.sh"
+	chmod 755 "$base/client-auth-verify.sh" "$base/client-connect.sh" "$base/client-disconnect.sh"
+	if [ ! -e "$base/client-auth.db" ]; then
+		install -o root -g "$group_name" -m 640 /dev/null "$base/client-auth.db"
+	fi
+
+	grep -qxF 'duplicate-cn' "$OVPN_CONF" || echo 'duplicate-cn' >> "$OVPN_CONF"
+	grep -qxF 'script-security 2' "$OVPN_CONF" || echo 'script-security 2' >> "$OVPN_CONF"
+	grep -qxF 'auth-user-pass-optional' "$OVPN_CONF" || echo 'auth-user-pass-optional' >> "$OVPN_CONF"
+	grep -qxF 'auth-user-pass-verify /etc/openvpn/server/client-auth-verify.sh via-file' "$OVPN_CONF" \
+		|| echo 'auth-user-pass-verify /etc/openvpn/server/client-auth-verify.sh via-file' >> "$OVPN_CONF"
+	grep -qxF 'client-connect /etc/openvpn/server/client-connect.sh' "$OVPN_CONF" \
+		|| echo 'client-connect /etc/openvpn/server/client-connect.sh' >> "$OVPN_CONF"
+	grep -qxF 'client-disconnect /etc/openvpn/server/client-disconnect.sh' "$OVPN_CONF" \
+		|| echo 'client-disconnect /etc/openvpn/server/client-disconnect.sh' >> "$OVPN_CONF"
+	chown root:"$group_name" "$base/client-auth.db"
+	chmod 640 "$base/client-auth.db"
+}
+
+create_server_config() {
 	echo "local $ip
 port $port
 proto $protocol
@@ -1096,7 +1155,6 @@ auth SHA256
 tls-crypt tc.key
 topology subnet
 server 10.8.0.0 255.255.255.0" > "$OVPN_CONF"
-	# IPv6
 	if [[ -z "$ip6" ]]; then
 		echo 'push "block-ipv6"' >> "$OVPN_CONF"
 		echo 'push "ifconfig-ipv6 fddd:1194:1194:1194::2/64 fddd:1194:1194:1194::1"' >> "$OVPN_CONF"
@@ -2961,40 +3019,57 @@ set_client_connection_limit() {
 	restart_openvpn_service; echo "Connection limit for $client set to $limit."
 }
 manage_client_authentication() {
-	check_clients; select_client_to "configure username/password for"
+	check_clients
+	select_client_to "configure username/password for"
 	ensure_client_control_scripts
-	local db="/etc/openvpn/server/client-auth.db" tmp username password confirm salt hash
+	local db="/etc/openvpn/server/client-auth.db" tmp username password confirm salt hash action
+
 	if client_auth_enabled "$client"; then
 		echo "$client currently has username/password authentication enabled."
-		read -rp "Disable it? [y/N]: " confirm
-		if [[ "$confirm" =~ ^[yY]$ ]]; then
-			tmp=$(mktemp); awk -F '\t' -v cn="$client" '$1 != cn' "$db" > "$tmp"
-			cat "$tmp" > "$db"; rm -f "$tmp"; chown root:"$group_name" "$db"; chmod 640 "$db"
-			restart_openvpn_service
-			echo "Username/password authentication disabled for $client."
-			echo "Export the client profile again to remove auth-user-pass."
-		fi
-		return
+		read -rp "Update credentials, disable authentication, or keep current? [u/d/N]: " action
+		case "$action" in
+			u|U) ;;
+			d|D)
+				tmp=$(mktemp "$db.XXXXXX") || return 1
+				awk -F '\t' -v cn="$client" '$1 != cn' "$db" > "$tmp"
+				chown root:"$group_name" "$tmp"; chmod 640 "$tmp"; mv -f "$tmp" "$db"
+				restart_openvpn_service
+				echo "Username/password authentication disabled for $client."
+				echo "Export the client profile again to remove auth-user-pass."
+				return
+				;;
+			*) echo "No changes made."; return ;;
+		esac
+	else
+		echo "Set a unique username and password for $client."
 	fi
-	echo "Set a unique username and password for $client."
+
 	read -rp "Username (letters, numbers, dot, underscore, hyphen): " username
 	until [[ "$username" =~ ^[A-Za-z0-9_.-]{1,64}$ ]]; do
-		echo "Invalid username."; read -rp "Username: " username
+		echo "Invalid username."
+		read -rp "Username: " username
 	done
-	if awk -F '\t' -v user="$username" '$2 == user { found=1 } END { exit !found }' "$db"; then
-		echo "That username is already assigned to another client."; return 1
+	if awk -F '\t' -v user="$username" -v cn="$client" '$1 != cn && $2 == user { found=1 } END { exit !found }' "$db"; then
+		echo "That username is already assigned to another client."
+		return 1
 	fi
 	read -rsp "Password: " password; echo
 	[ -n "$password" ] || { echo "Password cannot be empty."; return 1; }
 	read -rsp "Confirm password: " confirm; echo
 	[ "$password" = "$confirm" ] || { echo "Passwords do not match."; return 1; }
+
 	salt=$(openssl rand -hex 8) || return 1
 	hash=$(printf '%s' "$password" | openssl passwd -6 -salt "$salt") || return 1
 	unset password confirm
-	printf '%s\t%s\t%s\n' "$client" "$username" "$hash" >> "$db"
-	chown root:"$group_name" "$db"; chmod 640 "$db"
+
+	tmp=$(mktemp "$db.XXXXXX") || return 1
+	awk -F '\t' -v cn="$client" '$1 != cn' "$db" > "$tmp"
+	printf '%s\t%s\t%s\n' "$client" "$username" "$hash" >> "$tmp"
+	chown root:"$group_name" "$tmp"
+	chmod 640 "$tmp"
+	mv -f "$tmp" "$db"
 	restart_openvpn_service
-	echo "Username/password authentication enabled for $client."
+	echo "Username/password authentication enabled or updated for $client."
 	echo "Export the client profile again; it will include auth-user-pass."
 }
 restart_openvpn_service() {
