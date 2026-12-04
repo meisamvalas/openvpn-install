@@ -1055,12 +1055,13 @@ create_pki_and_certs() {
 	(
 		set -x
 		# Create the PKI, set up the CA and the server and client certificates
+		set -e
 		./easyrsa --batch init-pki >/dev/null
 		./easyrsa --batch build-ca nopass >/dev/null 2>&1
-			./easyrsa --batch --days="$cert_days" build-server-full server nopass >/dev/null 2>&1
+		./easyrsa --batch --days="$cert_days" build-server-full server nopass >/dev/null 2>&1
 		./easyrsa --batch --days="$cert_days" build-client-full "$client" nopass >/dev/null 2>&1
-		./easyrsa --batch --days=3650 gen-crl >/dev/null 2>&1
-	)
+		./easyrsa --batch --days="$cert_days" gen-crl >/dev/null 2>&1
+	) || exiterr "Could not generate the CA, server/client certificates or CRL."
 	# Move the stuff we need
 	cp pki/ca.crt pki/private/ca.key pki/issued/server.crt pki/private/server.key pki/crl.pem /etc/openvpn/server
 	# CRL is read with each client connection, while OpenVPN is dropped to nobody
@@ -1196,6 +1197,7 @@ if [ -r "$limits/$cn" ]; then
 fi
 [[ "$limit" =~ ^[1-9][0-9]*$ ]] || exit 1
 marker="$state/$cn.$session.session"
+find "$state" -maxdepth 1 -type f -name "$cn.*.session" -mmin +1440 -delete
 count=$(find "$state" -maxdepth 1 -type f -name "$cn.*.session" | wc -l)
 if [ ! -e "$marker" ] && [ "$count" -ge "$limit" ]; then
 	exit 1
@@ -1221,15 +1223,19 @@ DISCONNECT_EOF
 		install -o root -g "$group_name" -m 640 /dev/null "$base/client-auth.db"
 	fi
 
-	grep -qxF 'duplicate-cn' "$OVPN_CONF" || echo 'duplicate-cn' >> "$OVPN_CONF"
-	grep -qxF 'script-security 2' "$OVPN_CONF" || echo 'script-security 2' >> "$OVPN_CONF"
-	grep -qxF 'auth-user-pass-optional' "$OVPN_CONF" || echo 'auth-user-pass-optional' >> "$OVPN_CONF"
-	grep -qxF 'auth-user-pass-verify /etc/openvpn/server/client-auth-verify.sh via-file' "$OVPN_CONF" \
-		|| echo 'auth-user-pass-verify /etc/openvpn/server/client-auth-verify.sh via-file' >> "$OVPN_CONF"
-	grep -qxF 'client-connect /etc/openvpn/server/client-connect.sh' "$OVPN_CONF" \
-		|| echo 'client-connect /etc/openvpn/server/client-connect.sh' >> "$OVPN_CONF"
-	grep -qxF 'client-disconnect /etc/openvpn/server/client-disconnect.sh' "$OVPN_CONF" \
-		|| echo 'client-disconnect /etc/openvpn/server/client-disconnect.sh' >> "$OVPN_CONF"
+	local conf
+	for conf in "$OVPN_CONF" /etc/openvpn/server/server-tcp.conf; do
+		[ -f "$conf" ] || continue
+		grep -qxF 'duplicate-cn' "$conf" || echo 'duplicate-cn' >> "$conf"
+		grep -qxF 'script-security 2' "$conf" || echo 'script-security 2' >> "$conf"
+		grep -qxF 'auth-user-pass-optional' "$conf" || echo 'auth-user-pass-optional' >> "$conf"
+		grep -qxF 'auth-user-pass-verify /etc/openvpn/server/client-auth-verify.sh via-file' "$conf" \
+			|| echo 'auth-user-pass-verify /etc/openvpn/server/client-auth-verify.sh via-file' >> "$conf"
+		grep -qxF 'client-connect /etc/openvpn/server/client-connect.sh' "$conf" \
+			|| echo 'client-connect /etc/openvpn/server/client-connect.sh' >> "$conf"
+		grep -qxF 'client-disconnect /etc/openvpn/server/client-disconnect.sh' "$conf" \
+			|| echo 'client-disconnect /etc/openvpn/server/client-disconnect.sh' >> "$conf"
+	done
 	chown root:"$group_name" "$base/client-auth.db"
 	chmod 640 "$base/client-auth.db"
 }
@@ -1454,7 +1460,8 @@ server ${vpn_network} ${vpn_netmask}" > "$OVPN_CONF"
 	create_dns_config
 	echo 'push "block-outside-dns"' >> "$OVPN_CONF"
 	echo "keepalive 10 120
-cipher AES-128-GCM
+cipher AES-256-GCM
+tls-version-min 1.2
 user nobody
 group $group_name
 persist-key
@@ -1464,7 +1471,7 @@ crl-verify crl.pem" >> "$OVPN_CONF"
 	if [[ "$primary_protocol" = "udp" ]]; then
 		echo "explicit-exit-notify" >> "$OVPN_CONF"
 	fi
-	ensure_client_control_scripts
+	ensure_client_control_scripts || exiterr "Could not install OpenVPN client control hooks."
 	if [ "$protocol" = "both" ]; then
 		cp "$OVPN_CONF" /etc/openvpn/server/server-tcp.conf
 		sed -i \
@@ -1534,8 +1541,10 @@ persist-key
 persist-tun
 remote-cert-tls server
 auth SHA256
-cipher AES-128-GCM
+cipher AES-256-GCM
 ignore-unknown-option block-outside-dns block-ipv6
+auth-nocache
+tls-version-min 1.2
 verb 3
 EOF
 	done
@@ -1643,8 +1652,10 @@ persist-key
 persist-tun
 remote-cert-tls server
 auth SHA256
-cipher AES-128-GCM
+cipher AES-256-GCM
 ignore-unknown-option block-outside-dns block-ipv6
+auth-nocache
+tls-version-min 1.2
 verb 3
 EOF
 		cat > /etc/openvpn/server/client-common-tcp.txt <<EOF
@@ -1658,7 +1669,7 @@ persist-key
 persist-tun
 remote-cert-tls server
 auth SHA256
-cipher AES-128-GCM
+cipher AES-256-GCM
 ignore-unknown-option block-outside-dns block-ipv6
 verb 3
 EOF
@@ -1673,7 +1684,7 @@ persist-key
 persist-tun
 remote-cert-tls server
 auth SHA256
-cipher AES-128-GCM
+cipher AES-256-GCM
 ignore-unknown-option block-outside-dns block-ipv6
 verb 3" > /etc/openvpn/server/client-common.txt
 	fi
@@ -2008,9 +2019,7 @@ revoke_client_ovpn() {
 	fi
 	rm -f /etc/openvpn/server/client-limits/"$client"
 	rm -f /etc/openvpn/server/client-limit-state/"$client".*.session
-	cp /etc/openvpn/server/easy-rsa/pki/crl.pem /etc/openvpn/server/crl.pem
-	# CRL is read with each client connection, when OpenVPN is dropped to nobody
-	chown nobody:"$group_name" /etc/openvpn/server/crl.pem
+	rm -f /etc/openvpn/server/auth-failures/"$client"*
 	remove_client_conf
 }
 
@@ -2227,7 +2236,7 @@ if [[ ! -e "$OVPN_CONF" ]]; then
 	install_easyrsa
 	create_pki_and_certs
 	create_server_config
-	save_first_client_auth
+	save_first_client_auth || exiterr "Could not save first-client authentication credentials."
 	update_sysctl
 	create_firewall_rules
 	if [ "$os" != "openSUSE" ]; then
