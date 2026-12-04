@@ -2931,6 +2931,8 @@ change_openvpn_port() {
 	local old_port new_port remote_host
 	old_port=$(grep '^port ' "$OVPN_CONF" | awk '{print $2}')
 	protocol=$(grep '^proto ' "$OVPN_CONF" | awk '{print $2}')
+	# Preserve IPv6 firewall rules when rebuilding the firewall configuration.
+	if grep -q '^server-ipv6 ' "$OVPN_CONF"; then ip6="enabled"; else ip6=""; fi
 	echo; echo "Current OpenVPN port: $old_port/$protocol"
 	read -rp "New port (1-65535): " new_port
 	until [[ "$new_port" =~ ^[0-9]+$ && "$new_port" -ge 1 && "$new_port" -le 65535 ]]; do
