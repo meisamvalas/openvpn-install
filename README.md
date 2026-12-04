@@ -36,6 +36,12 @@ sudo bash ./openvpn-install.sh
 
 If logged in as root, run `bash ./openvpn-install.sh` without `sudo`.
 
+For a single-command installation from an interactive SSH terminal:
+
+```bash
+sudo bash -c 'wget -O /usr/local/sbin/openvpn-install https://raw.githubusercontent.com/meisamvalas/openvpn-install/feature/personal-openvpn-manager/openvpn-install.sh && chmod 700 /usr/local/sbin/openvpn-install && /usr/local/sbin/openvpn-install'
+```
+
 ### Installation wizard
 
 The wizard performs preflight checks and then guides you through:
