@@ -618,10 +618,25 @@ select_protocol() {
 }
 
 port_is_available() {
-	local transport
-	command -v ss >/dev/null 2>&1 || return 0
+	local transport socket_output
+	command -v ss >/dev/null 2>&1 || {
+		echo "Cannot verify port availability because the 'ss' command is unavailable." >&2
+		return 1
+	}
 	for transport in $([ "$protocol" = "both" ] && echo "udp tcp" || echo "$protocol"); do
-		if ss -H -lntu 2>/dev/null | awk -v t="$transport" -v p=":$port" '$1 == t && $5 ~ (p "$") { found=1 } END { exit !found }'; then
+		case "$transport" in
+			udp) socket_output=$(ss -H -lun 2>/dev/null) || return 1 ;;
+			tcp) socket_output=$(ss -H -ltn 2>/dev/null) || return 1 ;;
+			*) echo "Unsupported transport protocol: $transport" >&2; return 1 ;;
+		esac
+		if printf '%s\\n' "$socket_output" | awk -v p="$port" '
+			{
+				local_endpoint=$4
+				sub(/^.*:/, "", local_endpoint)
+				if (local_endpoint == p) found=1
+			}
+			END { exit !found }
+		'; then
 			echo "Port $port/$transport is already in use."
 			return 1
 		fi
