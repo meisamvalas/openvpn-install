@@ -1671,6 +1671,8 @@ remote-cert-tls server
 auth SHA256
 cipher AES-256-GCM
 ignore-unknown-option block-outside-dns block-ipv6
+auth-nocache
+tls-version-min 1.2
 verb 3
 EOF
 	else
@@ -1817,6 +1819,24 @@ change_routing_mode() {
 	fi
 }
 
+change_dns_settings() {
+	local original_conf="$OVPN_CONF" conf
+	select_dns
+	for conf in "$OVPN_CONF" /etc/openvpn/server/server-tcp.conf; do
+		[ -f "$conf" ] || continue
+		sed -i '/^push "dhcp-option DNS /d' "$conf"
+		OVPN_CONF="$conf"
+		create_dns_config || { OVPN_CONF="$original_conf"; echo "Could not write DNS settings."; return 1; }
+	done
+	OVPN_CONF="$original_conf"
+	if restart_openvpn_service; then
+		echo "Client DNS settings updated."
+	else
+		echo "DNS settings were written, but OpenVPN could not restart. Check service status."
+		return 1
+	fi
+}
+
 show_server_configuration() {
 	echo
 	echo "OpenVPN server configuration"
@@ -1864,13 +1884,14 @@ manage_auth_lockout_policy() {
 	printf '%s %s\n' "$new_attempts" "$((new_minutes * 60))" > "$tmp"
 	chown root:"$group_name" "$tmp"; chmod 640 "$tmp"
 	mv -f "$tmp" /etc/openvpn/server/auth-lockout-policy
+	restart_openvpn_service || { echo "Policy saved, but OpenVPN could not restart."; return 1; }
 	echo "Authentication lockout policy updated. It affects new authentication attempts."
 }
 
 select_menu_option() {
 	local -a main_items=("Client Management" "Server Settings" "Authentication Settings" "Uninstall OpenVPN" "Exit")
 	local -a client_items=("Add a new client" "Export client configuration" "List existing clients" "Revoke a client" "Set per-client simultaneous connection limit" "Back")
-	local -a server_items=("Change OpenVPN port" "Change routing mode" "View server configuration" "Back")
+	local -a server_items=("Change OpenVPN port" "Change routing mode" "Change client DNS" "View server configuration" "Back")
 	local -a auth_items=("Manage per-client username/password" "Configure failed-login lockout" "Back")
 	if ! tui_select "MAIN MENU" "↑/↓ Navigate   Enter Select   Esc Exit" "${main_items[@]}"; then option=9; return; fi
 	case "$MENU_SELECTION" in
@@ -1881,7 +1902,7 @@ select_menu_option() {
 			;;
 		1)
 			if tui_select "SERVER SETTINGS" "↑/↓ Navigate   Enter Select   Esc Back" "${server_items[@]}"; then
-				case "$MENU_SELECTION" in 0) option=7 ;; 1) option=10 ;; 2) option=11 ;; *) option=0 ;; esac
+				case "$MENU_SELECTION" in 0) option=7 ;; 1) option=10 ;; 2) option=13 ;; 3) option=11 ;; *) option=0 ;; esac
 			else option=0; fi
 			;;
 		2)
@@ -2293,6 +2314,7 @@ else
 			7) change_openvpn_port ;;
 			10) change_routing_mode ;;
 			11) show_server_configuration ;;
+			13) change_dns_settings ;;
 			12) manage_auth_lockout_policy ;;
 			8)
 				confirm_remove_ovpn
