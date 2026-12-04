@@ -1316,7 +1316,7 @@ change_openvpn_port() {
 	fi
 
 	if ! remove_firewall_rules; then
-		rm -f "$conf_backup" "$common_backup"
+		rm -f "$conf_backup" "$common_backup" "$tcp_backup" "$udp_common_backup" "$tcp_common_backup"
 		echo "Could not remove the old firewall rules; no port change was made."
 		return 1
 	fi
@@ -1939,41 +1939,50 @@ show_server_configuration() {
 
 manage_auth_lockout_policy() {
 	ensure_client_control_scripts || return 1
-	local attempts seconds minutes tmp
+	local attempts seconds minutes tmp backup
 	attempts=5; seconds=900
 	if [ -r /etc/openvpn/server/auth-lockout-policy ]; then read -r attempts seconds < /etc/openvpn/server/auth-lockout-policy || true; fi
 	[[ "$attempts" =~ ^[1-9][0-9]*$ ]] || attempts=5
 	[[ "$seconds" =~ ^[1-9][0-9]*$ ]] || seconds=900
 	minutes=$(( (seconds + 59) / 60 ))
+	backup=$(mktemp) || return 1
+	cp -p /etc/openvpn/server/auth-lockout-policy "$backup" || { rm -f "$backup"; return 1; }
 	echo
 	echo "Authentication lockout policy (applies per client certificate)."
 	echo "Current policy: $attempts failed attempts, then $minutes minute(s) locked."
 	read -rp "Maximum failed attempts [${attempts}] (1-20, b to cancel): " new_attempts
-	[[ "$new_attempts" =~ ^[bB]$ ]] && { echo "Cancelled."; return 0; }
+	[[ "$new_attempts" =~ ^[bB]$ ]] && { rm -f "$backup"; echo "Cancelled."; return 0; }
 	[ -n "$new_attempts" ] || new_attempts="$attempts"
 	until [[ "$new_attempts" =~ ^[0-9]+$ && "$new_attempts" -ge 1 && "$new_attempts" -le 20 ]]; do
 		echo "Enter a number from 1 to 20."
 		read -rp "Maximum failed attempts [${attempts}]: " new_attempts
-		[[ "$new_attempts" =~ ^[bB]$ ]] && { echo "Cancelled."; return 0; }
+		[[ "$new_attempts" =~ ^[bB]$ ]] && { rm -f "$backup"; echo "Cancelled."; return 0; }
 		[ -n "$new_attempts" ] || new_attempts="$attempts"
 	done
 	read -rp "Lockout duration in minutes [${minutes}] (1-1440, b to cancel): " new_minutes
-	[[ "$new_minutes" =~ ^[bB]$ ]] && { echo "Cancelled."; return 0; }
+	[[ "$new_minutes" =~ ^[bB]$ ]] && { rm -f "$backup"; echo "Cancelled."; return 0; }
 	[ -n "$new_minutes" ] || new_minutes="$minutes"
 	until [[ "$new_minutes" =~ ^[0-9]+$ && "$new_minutes" -ge 1 && "$new_minutes" -le 1440 ]]; do
 		echo "Enter a number from 1 to 1440."
 		read -rp "Lockout duration in minutes [${minutes}]: " new_minutes
-		[[ "$new_minutes" =~ ^[bB]$ ]] && { echo "Cancelled."; return 0; }
+		[[ "$new_minutes" =~ ^[bB]$ ]] && { rm -f "$backup"; echo "Cancelled."; return 0; }
 		[ -n "$new_minutes" ] || new_minutes="$minutes"
 	done
-	tmp=$(mktemp /etc/openvpn/server/auth-lockout-policy.XXXXXX) || return 1
+	tmp=$(mktemp /etc/openvpn/server/auth-lockout-policy.XXXXXX) || { rm -f "$backup"; return 1; }
 	printf '%s %s\n' "$new_attempts" "$((new_minutes * 60))" > "$tmp"
 	chown root:"$group_name" "$tmp"; chmod 640 "$tmp"
-	mv -f "$tmp" /etc/openvpn/server/auth-lockout-policy
-	restart_openvpn_service || { echo "Policy saved, but OpenVPN could not restart."; return 1; }
-	echo "Authentication lockout policy updated. It affects new authentication attempts."
+	mv -f "$tmp" /etc/openvpn/server/auth-lockout-policy || { rm -f "$tmp" "$backup"; return 1; }
+	if restart_openvpn_service; then
+		rm -f "$backup"
+		echo "Authentication lockout policy updated. It affects new authentication attempts."
+	else
+		cp -p "$backup" /etc/openvpn/server/auth-lockout-policy
+		restart_openvpn_service || true
+		rm -f "$backup"
+		echo "Could not restart OpenVPN; the previous lockout policy was restored."
+		return 1
+	fi
 }
-
 select_menu_option() {
 	local -a main_items=("Client Management" "Server Settings" "Authentication Settings" "Uninstall OpenVPN" "Exit")
 	local -a client_items=("Add a new client" "Export client configuration" "List existing clients" "Revoke a client" "Set per-client simultaneous connection limit" "Back")
