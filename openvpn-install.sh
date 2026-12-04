@@ -1604,6 +1604,7 @@ manage_client_authentication() {
 	fi
 }
 restart_openvpn_service() {
+	systemctl daemon-reload || return 1
 	find /etc/openvpn/server/client-limit-state -maxdepth 1 -type f -name '*.session' -delete 2>/dev/null || true
 	find /etc/openvpn/server/auth-success -maxdepth 1 -type f -delete 2>/dev/null || true
 	if [ "$os" != "openSUSE" ]; then
