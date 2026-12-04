@@ -152,10 +152,12 @@ def _local_diagnostics() -> str:
         result = _run(["journalctl", "-u", unit, "-n", "35", "--no-pager"], timeout=15)
         sections.append(f"=== RECENT LOGS: {unit} ===\n{result.stdout}{result.stderr}")
     sections.append("=== SAFE OPENVPN CONFIG ===\n" + json.dumps(_safe_config(), indent=2))
+    client_records = _client_records()
     sections.append("=== CLIENT COUNTS ===\n" + json.dumps({
-        "clients": len(_client_records()),
-        "valid": sum(c["status"] == "valid" for c in _client_records()),
-        "revoked": sum(c["status"] == "revoked" for c in _client_records()),
+        "clients": len(client_records),
+        "valid": sum(c["status"] == "valid" for c in client_records),
+        "revoked": sum(c["status"] == "revoked" for c in client_records),
+        "expired": sum(c["status"] == "expired" for c in client_records),
     }, indent=2))
     return _redact("\n\n".join(sections))
 
