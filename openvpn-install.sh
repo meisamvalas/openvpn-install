@@ -1053,34 +1053,77 @@ remove_pkgs() {
 	rm -f /etc/openvpn/ipp.txt /etc/openvpn/ipp-tcp.txt
 }
 
+firewalld_add_tracked() {
+	local state_file="$1" scope="$2" kind="$3" value="$4"
+	local -a scope_args=()
+	[ "$scope" != "permanent" ] || scope_args=(--permanent)
+	case "$kind" in
+		port)
+			if ! firewall-cmd -q "${scope_args[@]}" --query-port="$value"; then
+				printf '%s\t%s\t%s\n' "$scope" "$kind" "$value" >> "$state_file" || return 1
+				firewall-cmd -q "${scope_args[@]}" --add-port="$value" || return 1
+			fi
+			;;
+		source)
+			if ! firewall-cmd -q "${scope_args[@]}" --zone=trusted --query-source="$value"; then
+				printf '%s\t%s\t%s\n' "$scope" "$kind" "$value" >> "$state_file" || return 1
+				firewall-cmd -q "${scope_args[@]}" --zone=trusted --add-source="$value" || return 1
+			fi
+			;;
+		direct4|direct6)
+			local family=ipv4
+			[ "$kind" != "direct6" ] || family=ipv6
+			if ! firewall-cmd -q "${scope_args[@]}" --direct --query-rule "$family" nat POSTROUTING 0 -s "$value" '!' -d "$value" -j MASQUERADE; then
+				printf '%s\t%s\t%s\n' "$scope" "$kind" "$value" >> "$state_file" || return 1
+				firewall-cmd -q "${scope_args[@]}" --direct --add-rule "$family" nat POSTROUTING 0 -s "$value" '!' -d "$value" -j MASQUERADE || return 1
+			fi
+			;;
+		*) echo "Unknown firewalld rule type: $kind" >&2; return 1 ;;
+	esac
+}
+
+firewalld_remove_tracked() {
+	local state_file="$1" scope kind value family
+	local -a scope_args=()
+	[ -f "$state_file" ] || return 0
+	while IFS=$'\t' read -r scope kind value; do
+		[ -n "$scope" ] || continue
+		scope_args=()
+		[ "$scope" != "permanent" ] || scope_args=(--permanent)
+		case "$kind" in
+			port) firewall-cmd -q "${scope_args[@]}" --remove-port="$value" || true ;;
+			source) firewall-cmd -q "${scope_args[@]}" --zone=trusted --remove-source="$value" || true ;;
+			direct4|direct6)
+				family=ipv4; [ "$kind" != "direct6" ] || family=ipv6
+				firewall-cmd -q "${scope_args[@]}" --direct --remove-rule "$family" nat POSTROUTING 0 -s "$value" '!' -d "$value" -j MASQUERADE || true
+				;;
+		esac
+	done < "$state_file"
+	rm -f "$state_file"
+}
 create_firewall_rules() {
 	local tcp_subnet="${tcp_cidr}"
 	if systemctl is-active --quiet firewalld.service; then
-		if [ "$protocol" = "both" ]; then
-			for proto in udp tcp; do
-				firewall-cmd -q --add-port="$port"/"$proto" || return 1
-				firewall-cmd -q --permanent --add-port="$port"/"$proto" || return 1
-			done
-		else
-			firewall-cmd -q --add-port="$port"/"$protocol" || return 1
-			firewall-cmd -q --permanent --add-port="$port"/"$protocol" || return 1
-		fi
-		firewall-cmd -q --zone=trusted --add-source=${vpn_cidr} || return 1
-		firewall-cmd -q --permanent --zone=trusted --add-source=${vpn_cidr} || return 1
-		firewall-cmd -q --direct --add-rule ipv4 nat POSTROUTING 0 -s ${vpn_cidr} ! -d ${vpn_cidr} -j MASQUERADE || return 1
-		firewall-cmd -q --permanent --direct --add-rule ipv4 nat POSTROUTING 0 -s ${vpn_cidr} ! -d ${vpn_cidr} -j MASQUERADE || return 1
-		if [ "$protocol" = "both" ]; then
-			firewall-cmd -q --zone=trusted --add-source="$tcp_subnet" || return 1
-			firewall-cmd -q --permanent --zone=trusted --add-source="$tcp_subnet" || return 1
-			firewall-cmd -q --direct --add-rule ipv4 nat POSTROUTING 0 -s "$tcp_subnet" ! -d "$tcp_subnet" -j MASQUERADE || return 1
-			firewall-cmd -q --permanent --direct --add-rule ipv4 nat POSTROUTING 0 -s "$tcp_subnet" ! -d "$tcp_subnet" -j MASQUERADE || return 1
-		fi
-		if [[ -n "$ip6" ]]; then
-			firewall-cmd -q --zone=trusted --add-source=fddd:1194:1194:1194::/64 || return 1
-			firewall-cmd -q --permanent --zone=trusted --add-source=fddd:1194:1194:1194::/64 || return 1
-			firewall-cmd -q --direct --add-rule ipv6 nat POSTROUTING 0 -s fddd:1194:1194:1194::/64 ! -d fddd:1194:1194:1194::/64 -j MASQUERADE || return 1
-			firewall-cmd -q --permanent --direct --add-rule ipv6 nat POSTROUTING 0 -s fddd:1194:1194:1194::/64 ! -d fddd:1194:1194:1194::/64 -j MASQUERADE || return 1
-		fi
+		local state_file="/etc/openvpn/server/firewalld-added.rules" scope proto
+		: > "$state_file" || return 1
+		chmod 600 "$state_file" || return 1
+		for scope in runtime permanent; do
+			if [ "$protocol" = "both" ]; then
+				for proto in udp tcp; do firewalld_add_tracked "$state_file" "$scope" port "$port/$proto" || { firewalld_remove_tracked "$state_file"; return 1; }; done
+			else
+				firewalld_add_tracked "$state_file" "$scope" port "$port/$protocol" || { firewalld_remove_tracked "$state_file"; return 1; }
+			fi
+			firewalld_add_tracked "$state_file" "$scope" source "$vpn_cidr" || { firewalld_remove_tracked "$state_file"; return 1; }
+			firewalld_add_tracked "$state_file" "$scope" direct4 "$vpn_cidr" || { firewalld_remove_tracked "$state_file"; return 1; }
+			if [ "$protocol" = "both" ]; then
+				firewalld_add_tracked "$state_file" "$scope" source "$tcp_subnet" || { firewalld_remove_tracked "$state_file"; return 1; }
+				firewalld_add_tracked "$state_file" "$scope" direct4 "$tcp_subnet" || { firewalld_remove_tracked "$state_file"; return 1; }
+			fi
+			if [[ -n "$ip6" ]]; then
+				firewalld_add_tracked "$state_file" "$scope" source "fddd:1194:1194:1194::/64" || { firewalld_remove_tracked "$state_file"; return 1; }
+				firewalld_add_tracked "$state_file" "$scope" direct6 "fddd:1194:1194:1194::/64" || { firewalld_remove_tracked "$state_file"; return 1; }
+			fi
+		done
 	else
 		local iptables_path ip6tables_path
 		iptables_path=$(command -v iptables)
@@ -1138,7 +1181,12 @@ remove_firewall_rules() {
 	[ "$protocol" != "tcp-server" ] || protocol=tcp
 	[ ! -f /etc/openvpn/server/server-tcp.conf ] || protocol=both
 	if systemctl is-active --quiet firewalld.service; then
-		if [ "$protocol" = "both" ]; then
+		local state_file="/etc/openvpn/server/firewalld-added.rules"
+		if [ -f "$state_file" ]; then
+			firewalld_remove_tracked "$state_file"
+		else
+			# Compatibility with versions that did not track pre-existing rules.
+	if [ "$protocol" = "both" ]; then
 			for proto in udp tcp; do
 				firewall-cmd -q --remove-port="$port"/"$proto"
 				firewall-cmd -q --permanent --remove-port="$port"/"$proto"
@@ -1160,6 +1208,7 @@ remove_firewall_rules() {
 			firewall-cmd -q --permanent --zone=trusted --remove-source=fddd:1194:1194:1194::/64
 			firewall-cmd -q --direct --remove-rule ipv6 nat POSTROUTING 0 -s fddd:1194:1194:1194::/64 ! -d fddd:1194:1194:1194::/64 -j MASQUERADE
 			firewall-cmd -q --permanent --direct --remove-rule ipv6 nat POSTROUTING 0 -s fddd:1194:1194:1194::/64 ! -d fddd:1194:1194:1194::/64 -j MASQUERADE
+		fi
 		fi
 	else
 		systemctl disable --now openvpn-iptables.service
