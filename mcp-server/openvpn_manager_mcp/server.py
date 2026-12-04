@@ -134,7 +134,7 @@ def _safe_config() -> dict[str, Any]:
 def _local_diagnostics() -> str:
     sections: list[str] = []
     commands = [
-        ("HOST", ["hostnamectl"]),
+        ("HOST", ["hostname"]),
         ("UPTIME", ["uptime"]),
         ("MEMORY", ["free", "-h"]),
         ("DISK", ["df", "-hT", "/"]),
