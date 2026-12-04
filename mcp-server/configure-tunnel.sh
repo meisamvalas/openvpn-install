@@ -20,6 +20,8 @@ echo
 [[ "$RUNTIME_KEY" =~ ^[A-Za-z0-9._-]{20,}$ ]] || { echo "Runtime API key format is invalid." >&2; exit 1; }
 
 install -d -o "$SERVICE_USER" -g "$SERVICE_USER" -m 0700 "$HOME_DIR"
+SUPPLEMENTARY_GROUP_SETTING=""
+if getent group adm >/dev/null 2>&1; then SUPPLEMENTARY_GROUP_SETTING="SupplementaryGroups=adm"; fi
 runuser -u "$SERVICE_USER" -- env HOME="$HOME_DIR" CONTROL_PLANE_API_KEY="$RUNTIME_KEY" CONTROL_PLANE_TUNNEL_ID="$TUNNEL_ID" \
   "$TUNNEL_BIN" init --sample sample_mcp_stdio_local --profile openvpn-manager \
   --tunnel-id "$TUNNEL_ID" --mcp-command "$APP_DIR/.venv/bin/openvpn-manager-mcp"
@@ -46,7 +48,7 @@ Wants=network-online.target
 Type=simple
 User=$SERVICE_USER
 Group=$SERVICE_USER
-SupplementaryGroups=adm
+$SUPPLEMENTARY_GROUP_SETTING
 EnvironmentFile=$ENV_FILE
 Environment=HOME=$HOME_DIR
 WorkingDirectory=$HOME_DIR
@@ -68,13 +70,23 @@ EOF
 systemctl daemon-reload
 systemctl enable --now openvpn-manager-mcp-tunnel.service
 sleep 3
-if systemctl is-active --quiet openvpn-manager-mcp-tunnel.service; then
-  echo "Secure MCP Tunnel service is running."
-  echo "Check: sudo journalctl -u openvpn-manager-mcp-tunnel -n 50 --no-pager"
-  echo "Health: curl -fsS http://127.0.0.1:8766/readyz"
-else
+if ! systemctl is-active --quiet openvpn-manager-mcp-tunnel.service; then
   journalctl -u openvpn-manager-mcp-tunnel.service -n 80 --no-pager
   exit 1
 fi
+READY=0
+for attempt in $(seq 1 25); do
+  if command -v curl >/dev/null 2>&1 && curl -fsS http://127.0.0.1:8766/readyz >/dev/null; then READY=1; break; fi
+  if command -v wget >/dev/null 2>&1 && wget -qO- http://127.0.0.1:8766/readyz >/dev/null; then READY=1; break; fi
+  sleep 1
+done
+if [[ "$READY" -eq 1 ]]; then
+  echo "Secure MCP Tunnel is healthy and ready."
+else
+  echo "Tunnel process is active but readiness was not confirmed. Inspect:"
+  echo "  sudo journalctl -u openvpn-manager-mcp-tunnel -n 100 --no-pager"
+  exit 1
+fi
+echo "Check: sudo journalctl -u openvpn-manager-mcp-tunnel -n 50 --no-pager"
 echo "VPS write actions remain disabled. Enable only after reviewing the approval model."
 echo "Edit $ENV_FILE, set OPENVPN_MCP_ENABLE_VPS_WRITES=true, then restart the tunnel service."
