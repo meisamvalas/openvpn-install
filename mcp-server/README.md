@@ -1,38 +1,50 @@
 # OpenVPN Personal Manager MCP
 
-An optional MCP control plane installed **on the same VPS as OpenVPN**. GitHub is the development home of this project; the running MCP service manages the local OpenVPN installation and does not expose GitHub maintenance tools.
+An optional MCP control plane installed **on the same VPS as OpenVPN**. GitHub is only the development home of this project. The running MCP service manages the local OpenVPN installation and does not expose GitHub maintenance tools.
 
 ## Capabilities
 
 - Local VPS diagnostics, OpenVPN service status, safe server configuration summary, and client certificate inventory.
 - Approval-gated actions: add a client, revoke a client, and restart OpenVPN.
-- No arbitrary shell command execution. The only privileged operations go through the root-owned `openvpn-mcp-action` allowlist wrapper.
+- No arbitrary shell command execution. Privileged operations go through the root-owned `openvpn-mcp-action` allowlist wrapper.
 - Client private keys, `.ovpn` profiles, passwords, Easy-RSA private material, and credential databases are never returned by MCP tools.
-- Remote transport uses Streamable HTTP with a bearer token. The installer configures Caddy for automatic HTTPS and binds the MCP application to loopback only.
+- MCP uses stdio and is connected to ChatGPT through OpenAI Secure MCP Tunnel. The MCP service is not exposed on a public port.
 
 ## Install on the OpenVPN VPS
 
-The main OpenVPN installer offers optional MCP installation after OpenVPN setup and adds an MCP option to the manager menu. Alternatively, after cloning/downloading the project:
+The main OpenVPN installer offers optional MCP installation after OpenVPN setup and adds an MCP option to the manager menu. Alternatively, download/clone the project and run:
 
-    sudo bash mcp-server/install.sh mcp.example.com
-
-Create an A record for the chosen hostname pointing to this VPS first. The installer supports Debian/Ubuntu Caddy installation automatically; on other distributions, install Caddy first. Ports 80 and 443 must be reachable for automatic TLS certificate issuance.
+    sudo bash mcp-server/install.sh
 
 The installer:
-1. Downloads the pinned feature branch source.
+1. Downloads the pinned project feature branch.
 2. Creates a dedicated `openvpn-mcp` system account and Python virtual environment.
-3. Installs a systemd service bound to `127.0.0.1:8765`.
-4. Configures Caddy as the HTTPS reverse proxy.
-5. Generates a high-entropy bearer token and displays it once.
-6. Installs a root-owned allowlisted action wrapper and a narrow sudoers entry.
+3. Installs the MCP server and root-owned allowlisted action wrapper.
+4. Installs the official OpenAI `tunnel-client` binary for Linux amd64/arm64 from its latest public release and verifies its SHA256 checksum.
+5. Optionally configures a Secure MCP Tunnel using a Tunnel ID and Runtime API key entered locally on the VPS.
+6. Creates a systemd service for the tunnel client.
+
+No inbound port, public DNS name, Caddy, or public MCP endpoint is required. The VPS needs outbound HTTPS access to `api.openai.com:443`.
+
+## Create the OpenAI tunnel credentials
+
+Before connecting, open:
+- Tunnels: https://platform.openai.com/settings/organization/tunnels
+- Runtime API keys: https://platform.openai.com/settings/organization/api-keys
+
+Create or select a tunnel and create a **Runtime API key** with Tunnels Read + Use for that tunnel. Do not use an admin key for the long-running service. Enter the Tunnel ID and Runtime API key only into the VPS prompt; never paste them into ChatGPT or commit them to Git.
+
+If you skipped tunnel setup during installation, run:
+
+    sudo openvpn-mcp-configure-tunnel
+
+The configuration uses the official `sample_mcp_stdio_local` profile and starts `tunnel-client` as a systemd service. Keep that service running for ChatGPT tool discovery and calls.
 
 ## Connect from ChatGPT
 
-Use the custom MCP server connection flow available to your ChatGPT account/workspace:
-- Endpoint: `https://YOUR_HOSTNAME/mcp`
-- Authentication: Bearer token (the token printed at installation)
+In ChatGPT web, open Plugins / Apps and choose **Add custom MCP server**. Select **Tunnel**, then choose the tunnel you created or enter its ID. Review the risk warning and create the connection. The target ChatGPT workspace must have permission to create and use custom MCP servers; availability depends on the plan and workspace policy. OpenAI currently documents custom MCP connections for Business and Enterprise/Edu workspaces.
 
-ChatGPT custom MCP connection availability and authentication choices depend on account/workspace policy. If the connection UI requires OAuth rather than bearer-token/API-key authentication, this release does not implement an OAuth authorization server; do not expose the endpoint without an authentication method supported by your client. See OpenAI's current custom MCP connection documentation.
+The connection is not complete until ChatGPT discovers the tools and successfully calls a read-only tool such as `openvpn_server_status`.
 
 ## Permission model
 
@@ -40,27 +52,36 @@ ChatGPT custom MCP connection availability and authentication choices depend on 
 
     OPENVPN_MCP_ENABLE_VPS_WRITES=true
 
-Then restart the service. Each write still requires a separate proposal and an exact, short-lived approval phrase. Configure the MCP client to require human confirmation for every write-capable tool invocation; the phrase is not a substitute for client-side confirmation.
+Then restart the tunnel service:
+
+    sudo systemctl restart openvpn-manager-mcp-tunnel
+
+Each write requires a separate proposal and an exact, five-minute approval phrase. Configure the ChatGPT MCP connection to require human confirmation for every write-capable tool invocation; the phrase is not a substitute for client-side confirmation.
 
 Supported approved actions in this release:
 
 | Action | Effect |
 | --- | --- |
-| `add_client` | Creates a certificate and server-side profile; profile contents are not returned to AI |
-| `revoke_client` | Revokes a valid client certificate, regenerates CRL and removes its server-side profile |
-| `restart_service` | Restarts detected OpenVPN unit(s), interrupting active sessions |
+| `add_client` | Creates a client certificate and server-side profile; profile contents are not returned to AI |
+| `revoke_client` | Revokes a valid client certificate, regenerates the CRL and removes its server-side profile |
+| `restart_service` | Restarts the detected OpenVPN unit(s); active VPN sessions may be interrupted |
 
 Port, DNS, routing, authentication policy, firewall and uninstall changes are intentionally not exposed as MCP actions in this first remote-control release. They remain available through the existing interactive OpenVPN manager. Additional actions should be added with their own validation, impact preview, backup/rollback and verification.
 
 ## Useful commands
 
-    sudo systemctl status openvpn-manager-mcp
-    sudo journalctl -u openvpn-manager-mcp -n 100 --no-pager
-    sudo systemctl restart openvpn-manager-mcp
-    sudo systemctl status caddy
-    sudo cat /etc/openvpn-manager-mcp.env
+    sudo systemctl status openvpn-manager-mcp-tunnel
+    sudo journalctl -u openvpn-manager-mcp-tunnel -n 100 --no-pager
+    sudo systemctl restart openvpn-manager-mcp-tunnel
+    curl -fsS http://127.0.0.1:8766/readyz
 
-Never share the bearer token, private keys, client profiles or credential files.
+## Security notes
+
+- The tunnel client opens an outbound-only HTTPS connection. No inbound firewall rule is added by this MCP installer.
+- The service runs unprivileged. Its only sudo permission is the fixed root-owned action wrapper.
+- Approval plans expire after five minutes and are held in memory; service restart invalidates pending plans.
+- The install script verifies the downloaded tunnel-client ZIP against the release's SHA256SUMS file. For high-assurance deployments, additionally verify the release's published Sigstore provenance using the official tunnel-client release instructions.
+- This is not a substitute for VPS backups. Test write actions on a disposable VPS before production use.
 
 ## Local stdio development
 
@@ -68,13 +89,3 @@ Never share the bearer token, private keys, client profiles or credential files.
     . .venv/bin/activate
     python -m pip install -e ./mcp-server
     openvpn-manager-mcp
-
-By default the executable uses stdio. Set `OPENVPN_MCP_TRANSPORT=streamable-http` and a 32+ character `OPENVPN_MCP_BEARER_TOKEN` to run the authenticated HTTP service manually.
-
-## Security notes
-
-- The HTTP service must only be exposed through HTTPS. The installer binds it to loopback and uses Caddy.
-- Keep the bearer token secret and rotate it by replacing `OPENVPN_MCP_BEARER_TOKEN` in the root-owned environment file, then restarting the service.
-- The service runs unprivileged. Its only sudo permission is the fixed root-owned action wrapper.
-- Approval plans expire after five minutes and are held in memory; service restart invalidates pending plans.
-- This is not a substitute for VPS backups. Test write actions on a disposable VPS before production use.
