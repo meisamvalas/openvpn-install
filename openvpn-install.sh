@@ -1819,6 +1819,15 @@ EOF
 	sysctl -e -q -p "$conf_opt" || return 1
 }
 update_rclocal() {
+	local state_dir="/etc/openvpn/server" backup="$state_dir/previous-rc-local" marker="$state_dir/previous-rc-local-state"
+	if [ ! -f "$marker" ]; then
+		if [ -e /etc/rc.local ] || [ -L /etc/rc.local ]; then
+			cp -p /etc/rc.local "$backup" || return 1
+			printf 'present\\n' > "$marker"
+		else
+			printf 'absent\\n' > "$marker"
+		fi
+	fi
 	ipt_cmd="systemctl restart openvpn-iptables.service"
 	if ! grep -qs "$ipt_cmd" /etc/rc.local; then
 		if [ ! -f /etc/rc.local ]; then
@@ -2428,9 +2437,20 @@ remove_sysctl_rules() {
 	fi
 }
 remove_rclocal_rules() {
-	ipt_cmd="systemctl restart openvpn-iptables.service"
-	if grep -qs "$ipt_cmd" /etc/rc.local; then
-		sed --follow-symlinks -i "/^$ipt_cmd/d" /etc/rc.local
+	local marker="/etc/openvpn/server/previous-rc-local-state" backup="/etc/openvpn/server/previous-rc-local" previous_state
+	if [ -r "$marker" ]; then
+		read -r previous_state < "$marker"
+		case "$previous_state" in
+			present) cp -p "$backup" /etc/rc.local || { echo "Warning: could not restore /etc/rc.local." >&2; return 1; } ;;
+			absent) rm -f /etc/rc.local ;;
+			*) echo "Warning: invalid /etc/rc.local backup state." >&2; return 1 ;;
+		esac
+	else
+		# Compatibility with older installs that did not save the original file.
+		local ipt_cmd="systemctl restart openvpn-iptables.service"
+		if [ -f /etc/rc.local ] && grep -qs "$ipt_cmd" /etc/rc.local; then
+			sed --follow-symlinks -i "/^$ipt_cmd/d" /etc/rc.local
+		fi
 	fi
 }
 
@@ -2554,8 +2574,8 @@ if [ "$remove_ovpn" = 1 ]; then
 		print_remove_ovpn
 		remove_firewall_rules
 		disable_ovpn_service
-		remove_sysctl_rules
-		remove_rclocal_rules
+		remove_sysctl_rules || exiterr "Could not restore prior sysctl configuration; backups remain in /etc/openvpn/server."
+		remove_rclocal_rules || exiterr "Could not restore /etc/rc.local; backups remain in /etc/openvpn/server."
 		remove_pkgs || exiterr "OpenVPN package removal failed; inspect the package manager output."
 		print_ovpn_removed
 		exit 0
