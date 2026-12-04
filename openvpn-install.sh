@@ -1800,8 +1800,9 @@ tui_select() {
 	local title="$1" hint="${2:-↑/↓ Move   Enter Select   Esc Back}"
 	shift 2
 	local -a items=("$@")
-	local selected=0 key key2 key3 i
+	local selected=0 key key2 key3 i use_color=0
 	[ "${#items[@]}" -gt 0 ] || return 1
+	if [ -t 1 ] && [ "${TERM:-dumb}" != "dumb" ] && [ -z "${NO_COLOR:-}" ]; then use_color=1; fi
 	if [ ! -t 0 ] || [ ! -t 1 ]; then
 		printf '%s\n' "$title"
 		for ((i=0; i<${#items[@]}; i++)); do printf '  %d) %s\n' "$((i+1))" "${items[$i]}"; done
@@ -1814,17 +1815,21 @@ tui_select() {
 	fi
 	while true; do
 		terminal_clear
-		printf '\033[1;36m'
+		[ "$use_color" = 1 ] && printf '\033[1;36m'
 		printf '╔══════════════════════════════════════════════════════╗\n'
 		printf '║             OPENVPN PERSONAL MANAGER                ║\n'
 		printf '╠══════════════════════════════════════════════════════╣\n'
-		printf '\033[0m'
+		[ "$use_color" = 1 ] && printf '\033[0m'
 		tui_server_summary
 		printf '╠══════════════════════════════════════════════════════╣\n'
 		printf '║  %-52.52s║\n' "$title"
 		printf '╟──────────────────────────────────────────────────────╢\n'
 		for ((i=0; i<${#items[@]}; i++)); do
-			if [ "$i" -eq "$selected" ]; then printf '\033[1;32m║  ❯ %-49.49s║\033[0m\n' "${items[$i]}"; else printf '║      %-46.46s║\n' "${items[$i]}"; fi
+			if [ "$i" -eq "$selected" ]; then
+				if [ "$use_color" = 1 ]; then printf '\033[1;32m║  ❯ %-49.49s║\033[0m\n' "${items[$i]}"; else printf '║  > %-49.49s║\n' "${items[$i]}"; fi
+			else
+				printf '║      %-46.46s║\n' "${items[$i]}"
+			fi
 		done
 		printf '╠══════════════════════════════════════════════════════╣\n'
 		printf '║  %-52.52s║\n' "$hint"
@@ -1847,7 +1852,6 @@ tui_select() {
 		esac
 	done
 }
-
 select_initial_menu_option() {
 	local -a items=("Install OpenVPN" "Exit")
 	tui_select "MAIN MENU" "↑/↓ Navigate   Enter Select   Esc Exit" "${items[@]}" || return 1
