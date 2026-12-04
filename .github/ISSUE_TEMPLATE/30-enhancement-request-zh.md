@@ -9,8 +9,8 @@ assignees: ''
 
 **任务列表**
 
-- [ ] 我搜索了已有的 [Issues](https://github.com/hwdsl2/openvpn-install/issues?q=is%3Aissue)，没有找到类似的改进建议
-- [ ] 我已阅读[自述文件](https://github.com/hwdsl2/openvpn-install/blob/master/README-zh.md)
+- [ ] 我搜索了已有的 [Issues](https://github.com/meisamvalas/openvpn-install/issues)，没有找到类似的改进建议
+- [ ] 我已阅读[自述文件](https://github.com/meisamvalas/openvpn-install/blob/feature/personal-openvpn-manager/README.md)
 - [ ] 这个改进建议是关于 VPN 安装脚本，而不是 OpenVPN 本身
 
 **描述改进建议**
