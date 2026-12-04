@@ -1082,16 +1082,16 @@ create_pki_and_certs() {
 		./easyrsa --batch --days="$cert_days" gen-crl >/dev/null 2>&1
 	) || exiterr "Could not generate the CA, server/client certificates or CRL."
 	# Move the stuff we need
-	cp pki/ca.crt pki/private/ca.key pki/issued/server.crt pki/private/server.key pki/crl.pem /etc/openvpn/server
+	cp pki/ca.crt pki/private/ca.key pki/issued/server.crt pki/private/server.key pki/crl.pem /etc/openvpn/server || exiterr "Could not install generated PKI files."
 	# CRL is read with each client connection, while OpenVPN is dropped to nobody
-	chown nobody:"$group_name" /etc/openvpn/server/crl.pem
+	chown nobody:"$group_name" /etc/openvpn/server/crl.pem || exiterr "Could not set CRL permissions."
 	# Without +x in the directory, OpenVPN can't run a stat() on the CRL file
-	chmod o+x /etc/openvpn/server/
+	chmod o+x /etc/openvpn/server/ || exiterr "Could not set OpenVPN directory permissions."
 	(
 		set -x
 		# Generate key for tls-crypt
-		openvpn --genkey --secret /etc/openvpn/server/tc.key >/dev/null
-	)
+		openvpn --genkey --secret /etc/openvpn/server/tc.key >/dev/null || exit 1
+	) || exiterr "Could not generate the tls-crypt key."
 	# Create the DH parameters file using the predefined ffdhe2048 group
 	echo '-----BEGIN DH PARAMETERS-----
 MIIBCAKCAQEA//////////+t+FRYortKmq/cViAnPTzx2LnFg84tNpWp4TZBFGQz
@@ -1525,7 +1525,7 @@ crl-verify crl.pem" >> "$OVPN_CONF"
 	fi
 	ensure_client_control_scripts || exiterr "Could not install OpenVPN client control hooks."
 	if [ "$protocol" = "both" ]; then
-		cp "$OVPN_CONF" /etc/openvpn/server/server-tcp.conf
+		cp "$OVPN_CONF" /etc/openvpn/server/server-tcp.conf || exiterr "Could not create TCP server configuration."
 		sed -i \
 			-e 's/^proto udp$/proto tcp-server/' \
 			-e 's/^dev tun$/dev tun1/' \
@@ -1534,7 +1534,7 @@ crl-verify crl.pem" >> "$OVPN_CONF"
 			-e '/^explicit-exit-notify$/d' \
 			-e '/^push "ifconfig-ipv6 /d' \
 			-e '/^server-ipv6 /d' \
-			/etc/openvpn/server/server-tcp.conf
+			/etc/openvpn/server/server-tcp.conf || exiterr "Could not configure TCP server instance."
 		[ -z "$ip6" ] || echo 'push "block-ipv6"' >> /etc/openvpn/server/server-tcp.conf
 	fi
 }
