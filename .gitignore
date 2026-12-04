@@ -1,0 +1,21 @@
+# OpenVPN client profiles and private material
+*.ovpn
+*.key
+*.pem
+*.p12
+*.pfx
+
+# Easy-RSA working data and generated PKI
+pki/
+easy-rsa/
+client-auth.db
+client-limit-state/
+client-limits/
+
+# Local environment and editor files
+.env
+.env.*
+!.env.example
+.DS_Store
+.idea/
+.vscode/
