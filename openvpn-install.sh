@@ -1879,10 +1879,9 @@ update_selinux() {
 }
 
 create_client_common() {
-	# If the server is behind NAT, use the correct IP address
 	[[ -n "$public_ip" ]] && ip="$public_ip"
 	if [ "$protocol" = "both" ]; then
-		cat > /etc/openvpn/server/client-common-udp.txt <<EOF
+		cat > /etc/openvpn/server/client-common-udp.txt <<EOF || return 1
 client
 dev tun
 proto udp
@@ -1899,7 +1898,7 @@ auth-nocache
 tls-version-min 1.2
 verb 3
 EOF
-		cat > /etc/openvpn/server/client-common-tcp.txt <<EOF
+		cat > /etc/openvpn/server/client-common-tcp.txt <<EOF || return 1
 client
 dev tun
 proto tcp-client
@@ -1919,7 +1918,8 @@ EOF
 	else
 		local client_protocol="$protocol"
 		[ "$client_protocol" != "tcp" ] || client_protocol=tcp-client
-		echo "client
+		cat > /etc/openvpn/server/client-common.txt <<EOF || return 1
+client
 dev tun
 proto $client_protocol
 remote $ip $port
@@ -1933,10 +1933,10 @@ cipher AES-256-GCM
 ignore-unknown-option block-outside-dns block-ipv6
 auth-nocache
 tls-version-min 1.2
-verb 3" > /etc/openvpn/server/client-common.txt
+verb 3
+EOF
 	fi
 }
-
 start_openvpn_service() {
 	if [ "$os" = "openSUSE" ]; then
 		ln -s /etc/openvpn/server/* /etc/openvpn >/dev/null 2>&1
