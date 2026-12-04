@@ -1187,8 +1187,8 @@ install_easyrsa() {
 
 create_pki_and_certs() {
 	cd /etc/openvpn/server/easy-rsa/ || exit 1
-	printf '%s\n' "$cert_days" > /etc/openvpn/server/cert-validity-days
-	chmod 600 /etc/openvpn/server/cert-validity-days
+	printf '%s\n' "$cert_days" > /etc/openvpn/server/cert-validity-days || exiterr "Could not persist certificate lifetime."
+	chmod 600 /etc/openvpn/server/cert-validity-days || exiterr "Could not protect certificate lifetime settings."
 	(
 		set -x
 		# Create the PKI, set up the CA and the server and client certificates
@@ -1218,7 +1218,7 @@ MIIBCAKCAQEA//////////+t+FRYortKmq/cViAnPTzx2LnFg84tNpWp4TZBFGQz
 YdEIqUuyyOP7uWrat2DX9GgdT0Kj3jlN9K5W7edjcrsZCwenyO4KbXCeAvzhzffi
 7MA0BM0oNC9hkXL+nOmFg/+OTxIy7vKBg8P+OxtMb61zO7X8vC7CIAXFjvGDfRaD
 ssbzSibBsu/6iGtCOGEoXJf//////////wIBAg==
------END DH PARAMETERS-----' > /etc/openvpn/server/dh.pem
+-----END DH PARAMETERS-----' > /etc/openvpn/server/dh.pem || exiterr "Could not write Diffie-Hellman parameters."
 }
 
 create_dns_config() {
