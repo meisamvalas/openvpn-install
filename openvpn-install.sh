@@ -452,6 +452,7 @@ show_config() {
 		7) echo "  Client DNS     : $dns1, $dns2" ;;
 	esac
 	echo "  First client   : $client"
+	echo "  Routing mode   : \${routing_mode:-full} tunnel"
 	if [ "$protocol" = "both" ]; then echo "  Tunnel networks: UDP 10.8.0.0/24, TCP 10.9.0.0/24"; else echo "  Tunnel network : 10.8.0.0/24"; fi
 }
 
@@ -510,6 +511,23 @@ enter_custom_dns() {
 		echo "Invalid DNS server."
 		read -rp "Enter secondary DNS server (Enter to skip): " dns2
 	done
+}
+
+select_routing_mode() {
+	if [ "$auto" = 0 ]; then
+		echo
+		echo "How should VPN traffic be routed?"
+		echo "   1) Full tunnel (recommended): route all client internet traffic through VPN"
+		echo "   2) Split tunnel: only route traffic to VPN networks"
+		read -rp "Routing mode [1]: " routing_choice
+		until [[ -z "$routing_choice" || "$routing_choice" =~ ^[12]$ ]]; do
+			echo "Invalid selection."
+			read -rp "Routing mode [1]: " routing_choice
+		done
+		[ "$routing_choice" = 2 ] && routing_mode=split || routing_mode=full
+	else
+		routing_mode=full
+	fi
 }
 
 select_dns() {
@@ -1170,7 +1188,9 @@ server 10.8.0.0 255.255.255.0" > "$OVPN_CONF"
 	else
 		echo 'server-ipv6 fddd:1194:1194:1194::/64' >> "$OVPN_CONF"
 	fi
-	echo 'push "redirect-gateway def1 ipv6 bypass-dhcp"' >> "$OVPN_CONF"
+	if [ "$routing_mode" != "split" ]; then
+		echo 'push "redirect-gateway def1 ipv6 bypass-dhcp"' >> "$OVPN_CONF"
+	fi
 	echo 'ifconfig-pool-persist ipp.txt' >> "$OVPN_CONF"
 	create_dns_config
 	echo 'push "block-outside-dns"' >> "$OVPN_CONF"
@@ -1213,29 +1233,36 @@ get_export_dir() {
 	fi
 }
 
+write_client_profile() {
+	local profile="$1" common_file="$2"
+	{
+		cat "$common_file"
+		if client_auth_enabled "$client"; then echo "auth-user-pass"; fi
+		echo "<ca>"
+		cat /etc/openvpn/server/easy-rsa/pki/ca.crt
+		echo "</ca>"
+		echo "<cert>"
+		sed -ne '/BEGIN CERTIFICATE/,$ p' /etc/openvpn/server/easy-rsa/pki/issued/"$client".crt
+		echo "</cert>"
+		echo "<key>"
+		cat /etc/openvpn/server/easy-rsa/pki/private/"$client".key
+		echo "</key>"
+		echo "<tls-crypt>"
+		sed -ne '/BEGIN OpenVPN Static key/,$ p' /etc/openvpn/server/tc.key
+		echo "</tls-crypt>"
+	} > "$profile"
+	chmod 600 "$profile"
+	if [ "$export_to_home_dir" = 1 ]; then chown "$SUDO_USER:$SUDO_USER" "$profile"; fi
+}
+
 new_client() {
 	get_export_dir
-	# Generates the custom client.ovpn
-	{
-	cat /etc/openvpn/server/client-common.txt
-	if client_auth_enabled "$client"; then echo "auth-user-pass"; fi
-	echo "<ca>"
-	cat /etc/openvpn/server/easy-rsa/pki/ca.crt
-	echo "</ca>"
-	echo "<cert>"
-	sed -ne '/BEGIN CERTIFICATE/,$ p' /etc/openvpn/server/easy-rsa/pki/issued/"$client".crt
-	echo "</cert>"
-	echo "<key>"
-	cat /etc/openvpn/server/easy-rsa/pki/private/"$client".key
-	echo "</key>"
-	echo "<tls-crypt>"
-	sed -ne '/BEGIN OpenVPN Static key/,$ p' /etc/openvpn/server/tc.key
-	echo "</tls-crypt>"
-	} > "$export_dir$client".ovpn
-	if [ "$export_to_home_dir" = 1 ]; then
-		chown "$SUDO_USER:$SUDO_USER" "$export_dir$client".ovpn
+	if [ -f /etc/openvpn/server/server-tcp.conf ]; then
+		write_client_profile "$export_dir$client-udp.ovpn" /etc/openvpn/server/client-common-udp.txt
+		write_client_profile "$export_dir$client-tcp.ovpn" /etc/openvpn/server/client-common-tcp.txt
+	else
+		write_client_profile "$export_dir$client.ovpn" /etc/openvpn/server/client-common.txt
 	fi
-	chmod 600 "$export_dir$client".ovpn
 }
 
 update_sysctl() {
@@ -1318,15 +1345,26 @@ create_client_common() {
 	# If the server is behind NAT, use the correct IP address
 	[[ -n "$public_ip" ]] && ip="$public_ip"
 	if [ "$protocol" = "both" ]; then
-		cat > /etc/openvpn/server/client-common.txt <<EOF
+		cat > /etc/openvpn/server/client-common-udp.txt <<EOF
 client
 dev tun
-<connection>
-remote $ip $port udp
-</connection>
-<connection>
-remote $ip $port tcp
-</connection>
+proto udp
+remote $ip $port
+resolv-retry infinite
+nobind
+persist-key
+persist-tun
+remote-cert-tls server
+auth SHA256
+cipher AES-128-GCM
+ignore-unknown-option block-outside-dns block-ipv6
+verb 3
+EOF
+		cat > /etc/openvpn/server/client-common-tcp.txt <<EOF
+client
+dev tun
+proto tcp-client
+remote $ip $port
 resolv-retry infinite
 nobind
 persist-key
@@ -1754,6 +1792,7 @@ if [[ ! -e "$OVPN_CONF" ]]; then
 	select_protocol
 	select_port
 	select_dns
+	select_routing_mode
 	enter_first_client_name
 	show_config
 	show_setup_ready
