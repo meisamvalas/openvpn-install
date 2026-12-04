@@ -167,6 +167,7 @@ parse_args() {
 				unsanitized_client="$2"; shift 2 ;;
 			--listclients) list_clients=1; shift ;;
 			--uninstall) remove_ovpn=1; shift ;;
+			--yes) assume_yes=1; shift ;;
 			-h|--help) show_usage ;;
 			*) show_usage "Unknown parameter: $1" ;;
 		esac
@@ -176,6 +177,7 @@ parse_args() {
 check_args() {
 	if [ "$((add_client + export_client + list_clients + revoke_client))" -gt 1 ]; then show_usage "Specify only one client-management action."; fi
 	if [ "$remove_ovpn" = 1 ] && [ "$((add_client + export_client + list_clients + revoke_client))" -gt 0 ]; then show_usage "'--uninstall' cannot be combined with another action."; fi
+	if [ "$assume_yes" = 1 ] && [ "$remove_ovpn" = 0 ] && [ "$revoke_client" = 0 ]; then show_usage "'--yes' can only be used with '--revokeclient' or '--uninstall'."; fi
 	if [ ! -e "$OVPN_CONF" ]; then
 		[ "$add_client" = 0 ] || exiterr "Set up OpenVPN before adding a client."
 		[ "$export_client" = 0 ] || exiterr "Set up OpenVPN before exporting a client."
@@ -274,6 +276,7 @@ Client management options:
   --listclients          list existing clients
   --revokeclient NAME    revoke a client (confirmation required)
   --uninstall            remove OpenVPN (confirmation required)
+  --yes                  bypass confirmation with --revokeclient/--uninstall only
   -h, --help             show this help message
 
 Installation:
@@ -2013,11 +2016,39 @@ start_openvpn_service() {
 	fi
 }
 
+install_mcp_manager() {
+	echo
+	echo "Optional AI control for OpenVPN is provided by the local MCP service."
+	echo "It installs on this VPS and exposes authenticated tools over HTTPS."
+	if systemctl is-active --quiet openvpn-manager-mcp.service 2>/dev/null; then
+		echo "An MCP service is already installed. This can update/reconfigure it."
+	fi
+	read -rp "Install or update the optional OpenVPN MCP service now? [y/N]: " mcp_answer
+	case "$mcp_answer" in [yY]|[yY][eE][sS]) ;; *) echo "MCP installation skipped."; return 0 ;; esac
+	local mcp_domain mcp_installer
+	read -rp "MCP HTTPS hostname (DNS A record must point to this VPS): " mcp_domain
+	mcp_installer=$(mktemp /tmp/openvpn-mcp-install.XXXXXX) || return 1
+	if command -v curl >/dev/null 2>&1; then
+		curl -fsSL "https://raw.githubusercontent.com/meisamvalas/openvpn-install/feature/personal-openvpn-manager/mcp-server/install.sh" -o "$mcp_installer" || {
+			rm -f "$mcp_installer"; echo "Could not download MCP installer."; return 1;
+		}
+	else
+		wget -qO "$mcp_installer" "https://raw.githubusercontent.com/meisamvalas/openvpn-install/feature/personal-openvpn-manager/mcp-server/install.sh" || {
+			rm -f "$mcp_installer"; echo "Could not download MCP installer."; return 1;
+		}
+	fi
+	bash "$mcp_installer" "$mcp_domain"
+	local mcp_status=$?
+	rm -f "$mcp_installer"
+	return "$mcp_status"
+}
+
 finish_setup() {
 	echo
 	echo "Finished!"
 	print_client_action created
 	echo "New clients can be added from Client Management."
+	install_mcp_manager || echo "Warning: optional MCP installation did not complete. Run the MCP option from the manager menu to retry."
 }
 
 terminal_clear() {
@@ -2266,7 +2297,7 @@ manage_auth_lockout_policy() {
 	fi
 }
 select_menu_option() {
-	local -a main_items=("Client Management" "Server Settings" "Authentication Settings" "Uninstall OpenVPN" "Exit")
+	local -a main_items=("Client Management" "Server Settings" "Authentication Settings" "Install/Update AI MCP" "Uninstall OpenVPN" "Exit")
 	local -a client_items=("Add a new client" "Export client configuration" "List existing clients" "Revoke a client" "Set per-client simultaneous connection limit" "Back")
 	local -a server_items=("Change OpenVPN port" "Change routing mode" "Change client DNS" "View server configuration" "Back")
 	local -a auth_items=("Manage per-client username/password" "Configure failed-login lockout" "Back")
@@ -2287,8 +2318,9 @@ select_menu_option() {
 				case "$MENU_SELECTION" in 0) option=6 ;; 1) option=12 ;; *) option=0 ;; esac
 			else option=0; fi
 			;;
-		3) option=8 ;;
-		4) option=9 ;;
+		3) option=14 ;;
+		4) option=8 ;;
+		5) option=9 ;;
 	esac
 }
 show_clients() {
@@ -2764,6 +2796,9 @@ while true; do
 			11) show_server_configuration ;;
 			13) change_dns_settings ;;
 			12) manage_auth_lockout_policy ;;
+			14)
+				install_mcp_manager || echo "MCP installation failed; see the error above."
+			;;
 			8)
 				confirm_remove_ovpn
 				if [[ "$remove" =~ ^[yY]$ ]]; then
