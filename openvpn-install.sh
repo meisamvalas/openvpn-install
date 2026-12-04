@@ -1732,15 +1732,24 @@ write_client_profile() {
 	mv -f "$tmp" "$profile" || { rm -f "$tmp"; return 1; }
 }
 ensure_dual_client_templates() {
-	local host port proto proto_name
-	[ -f /etc/openvpn/server/server-tcp.conf ] || return 0
-	if [ -f /etc/openvpn/server/client-common-udp.txt ] && [ -f /etc/openvpn/server/client-common-tcp.txt ]; then return 0; fi
-	host=$(awk '$1 == "remote" {print $2; exit}' /etc/openvpn/server/client-common.txt)
-	port=$(awk '$1 == "remote" {print $3; exit}' /etc/openvpn/server/client-common.txt)
-	[ -n "$host" ] && [[ "$port" =~ ^[0-9]+$ ]] || { echo "Cannot reconstruct UDP/TCP client endpoints."; return 1; }
+	local host port proto proto_name source_file target_file udp_tmp tcp_tmp
+	local base="/etc/openvpn/server"
+	[ -f "$base/server-tcp.conf" ] || return 0
+	if [ -s "$base/client-common-udp.txt" ] && [ -s "$base/client-common-tcp.txt" ]; then return 0; fi
+	for source_file in "$base/client-common-udp.txt" "$base/client-common-tcp.txt" "$base/client-common.txt"; do
+		[ -s "$source_file" ] || continue
+		host=$(awk '$1 == "remote" {print $2; exit}' "$source_file")
+		port=$(awk '$1 == "remote" {print $3; exit}' "$source_file")
+		[ -n "$host" ] && [[ "$port" =~ ^[0-9]+$ ]] && break
+		host=""; port=""
+	done
+	[ -n "$host" ] && [[ "$port" =~ ^[0-9]+$ ]] || { echo "Cannot reconstruct UDP/TCP client endpoints; no valid existing remote endpoint was found."; return 1; }
+	udp_tmp=$(mktemp "$base/client-common-udp.txt.XXXXXX") || return 1
+	tcp_tmp=$(mktemp "$base/client-common-tcp.txt.XXXXXX") || { rm -f "$udp_tmp"; return 1; }
 	for proto in udp tcp; do
 		proto_name="$proto"; [ "$proto" != tcp ] || proto_name=tcp-client
-		cat > "/etc/openvpn/server/client-common-$proto.txt" <<EOF
+		if [ "$proto" = udp ]; then target_file="$udp_tmp"; else target_file="$tcp_tmp"; fi
+		cat > "$target_file" <<EOF
 client
 dev tun
 proto $proto_name
@@ -1758,6 +1767,9 @@ tls-version-min 1.2
 verb 3
 EOF
 	done
+	chmod 644 "$udp_tmp" "$tcp_tmp" || { rm -f "$udp_tmp" "$tcp_tmp"; return 1; }
+	mv -f "$udp_tmp" "$base/client-common-udp.txt" || { rm -f "$udp_tmp" "$tcp_tmp"; return 1; }
+	mv -f "$tcp_tmp" "$base/client-common-tcp.txt" || { rm -f "$udp_tmp"; return 1; }
 }
 
 new_client() {
