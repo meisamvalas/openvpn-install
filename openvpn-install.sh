@@ -1764,6 +1764,11 @@ export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 OVPN_CONF="/etc/openvpn/server/server.conf"
 
 auto=0
+cert_days=3650
+if [ -r /etc/openvpn/server/cert-validity-days ]; then
+	read -r saved_cert_days < /etc/openvpn/server/cert-validity-days
+	[[ "$saved_cert_days" =~ ^[0-9]+$ && "$saved_cert_days" -ge 30 && "$saved_cert_days" -le 36500 ]] && cert_days="$saved_cert_days"
+fi
 assume_yes=0
 add_client=0
 export_client=0
