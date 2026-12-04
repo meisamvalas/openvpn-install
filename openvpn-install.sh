@@ -1237,7 +1237,6 @@ change_openvpn_port() {
 set_client_connection_limit() {
 	check_clients || return 0
 	select_client_to "set the simultaneous connection limit for" || { echo "Cancelled. No changes were made."; return 0; }
-	ensure_client_control_scripts
 	local limit
 	read -rp "Maximum simultaneous connections for $client (positive integer, or b to cancel): " limit
 	[[ "$limit" =~ ^[bB]$ || -z "$limit" ]] && { echo "Cancelled. No changes were made."; return 0; }
@@ -1246,6 +1245,7 @@ set_client_connection_limit() {
 		read -rp "Maximum simultaneous connections for $client: " limit
 		[[ "$limit" =~ ^[bB]$ || -z "$limit" ]] && { echo "Cancelled. No changes were made."; return 0; }
 	done
+	ensure_client_control_scripts || return 1
 	printf '%s\n' "$limit" > "/etc/openvpn/server/client-limits/$client"
 	chown root:"$group_name" "/etc/openvpn/server/client-limits/$client"
 	chmod 640 "/etc/openvpn/server/client-limits/$client"
@@ -1256,7 +1256,6 @@ set_client_connection_limit() {
 manage_client_authentication() {
 	check_clients || return 0
 	select_client_to "configure username/password for" || { echo "Cancelled. No changes were made."; return 0; }
-	ensure_client_control_scripts
 	local db="/etc/openvpn/server/client-auth.db" tmp username password confirm salt hash action
 
 	if client_auth_enabled "$client"; then
@@ -1298,8 +1297,9 @@ manage_client_authentication() {
 	[[ "$confirm" =~ ^[bB]$ ]] && { unset password confirm; echo "Cancelled. No changes were made."; return 0; }
 	[ "$password" = "$confirm" ] || { unset password confirm; echo "Passwords do not match."; return 1; }
 
-	salt=$(openssl rand -hex 8) || return 1
-	hash=$(printf '%s' "$password" | openssl passwd -6 -salt "$salt") || return 1
+	ensure_client_control_scripts || { unset password confirm; return 1; }
+	salt=$(openssl rand -hex 8) || { unset password confirm; return 1; }
+	hash=$(printf '%s' "$password" | openssl passwd -6 -salt "$salt") || { unset password confirm; return 1; }
 	unset password confirm
 	tmp=$(mktemp "$db.XXXXXX") || return 1
 	awk -F '\t' -v cn="$client" '$1 != cn' "$db" > "$tmp"
