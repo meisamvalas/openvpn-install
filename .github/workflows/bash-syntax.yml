@@ -240,9 +240,9 @@ jobs:
               assert auth("certonly", "198.51.100.12", 53002, "unexpected", "unexpected").returncode != 0
 
               (base / "client-auth.db").write_text(
-                  f"client1\\tuser1\\t{password_hash}\\nclient2\\tuser2\\t{password_hash}\\n"
+                  f"client1\tuser1\t{password_hash}\nclient2\tuser2\t{password_hash}\n"
               )
-              (base / "auth-lockout-policy").write_text("1 900\\n")
+              (base / "auth-lockout-policy").write_text("1 900\n")
               assert auth("client2", "198.51.100.13", 53003, "user2", "wrong-password").returncode != 0
               assert auth("client2", "198.51.100.13", 53003, "user2", password).returncode != 0
 
