@@ -62,3 +62,71 @@ jobs:
               subprocess.run(["bash", "-n"], input=match.group("body") + "\n", text=True, check=True)
               print(f"Hook {index}: syntax OK")
           PY
+      - name: Test network helpers and protocol invariants
+        run: |
+          python3 - <<'PY'
+          import pathlib
+          import re
+          import subprocess
+
+          source = pathlib.Path("openvpn-install.sh").read_text()
+          required = [
+              "client-common-udp.txt",
+              "client-common-tcp.txt",
+              "$client-udp.ovpn",
+              "$client-tcp.ovpn",
+              "proto tcp-client",
+              "tcp-server",
+              "port_is_available",
+              "select_subnets",
+              "is_private_vpn_network",
+              "auth-failures",
+              "auth-nocache",
+              "tls-version-min 1.2",
+              "AES-256-GCM",
+          ]
+          missing = [item for item in required if item not in source]
+          if missing:
+              raise SystemExit(f"Missing installer invariants: {missing}")
+
+          names = [
+              "ipv4_to_int",
+              "cidr_info",
+              "is_private_vpn_network",
+              "mask_to_prefix",
+              "cidr_overlaps_local_network",
+          ]
+          functions = []
+          for name in names:
+              match = re.search(rf"(?ms)^{name}\(\) \{{.*?^\}}", source)
+              if not match:
+                  raise SystemExit(f"Could not extract {name}()")
+              functions.append(match.group())
+
+          harness = r'''
+          ip() {
+            case "$*" in
+              "-o -4 route show table all")
+                printf '%s\n' '10.0.0.0/8 dev eth0' '192.168.1.0/24 dev eth0'
+                ;;
+              "-o -4 addr show")
+                printf '%s\n' '2: eth0 inet 192.168.1.20/24 scope global eth0'
+                ;;
+            esac
+          }
+          cidr_info 10.8.0.0/24
+          [[ "$CIDR_NETWORK" == "10.8.0.0" && "$CIDR_NETMASK" == "255.255.255.0" ]]
+          is_private_vpn_network 10.8.0.0/24
+          is_private_vpn_network 172.16.0.0/16
+          is_private_vpn_network 192.168.4.0/24
+          is_private_vpn_network 100.64.0.0/16
+          ! is_private_vpn_network 8.8.8.0/24
+          ! cidr_info 10.8.0.1/24
+          [[ "$(mask_to_prefix 255.255.255.0)" == "24" ]]
+          cidr_overlaps_local_network 10.8.0.0/24
+          ! cidr_overlaps_local_network 192.168.2.0/24
+          '''
+          script = "\n".join(functions) + "\n" + harness
+          subprocess.run(["bash", "-e", "-c", script], check=True)
+          print("CIDR and overlap helper tests passed.")
+          PY
