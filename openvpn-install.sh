@@ -822,6 +822,7 @@ confirm_setup() {
 	echo "  - Install OpenVPN and required packages"
 	echo "  - Create the server CA, certificates, and first client profile"
 	echo "  - Configure OpenVPN services, firewall, and IP forwarding"
+	echo "  - Allow the selected protocol/port in your VPS provider firewall or security group"
 	read -rp "Continue with installation? [y/N]: " response
 	case "$response" in [yY]|[yY][eE][sS]) ;; *) abort_and_exit ;; esac
 }
@@ -2104,7 +2105,7 @@ remove_client_conf() {
 }
 
 revoke_client_ovpn() {
-	cd /etc/openvpn/server/easy-rsa/ || exit 1
+	cd /etc/openvpn/server/easy-rsa/ || return 1
 	(
 		set -x
 		./easyrsa --batch revoke "$client" >/dev/null 2>&1 || exit 1
@@ -2125,7 +2126,7 @@ revoke_client_ovpn() {
 	fi
 	rm -f /etc/openvpn/server/client-limits/"$client"
 	rm -f /etc/openvpn/server/client-limit-state/"$client".*.session
-	rm -f /etc/openvpn/server/auth-failures/"$client"*
+	rm -f "/etc/openvpn/server/auth-failures/$client" "/etc/openvpn/server/auth-failures/$client".*
 	remove_client_conf
 }
 
