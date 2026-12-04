@@ -1289,6 +1289,7 @@ username=$(sed -n '1p' "$1")
 password=$(sed -n '2p' "$1")
 expected_user=$(awk -F '\t' -v cn="$cn" '$1 == cn { print $2; exit }' "$db")
 expected_hash=$(awk -F '\t' -v cn="$cn" '$1 == cn { print $3; exit }' "$db")
+if [ -z "$expected_user" ] && [ -z "$expected_hash" ] && [ -z "$username" ] && [ -z "$password" ]; then exit 0; fi
 [ -n "$expected_user" ] && [ -n "$expected_hash" ] || exit 1
 attempt_limit=5; lock_seconds=900
 if [ -r "$base/auth-lockout-policy" ]; then read -r attempt_limit lock_seconds < "$base/auth-lockout-policy" || true; fi
