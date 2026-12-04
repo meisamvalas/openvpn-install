@@ -467,30 +467,35 @@ mask_to_prefix() {
 
 load_installed_settings() {
 	[ -f "$OVPN_CONF" ] || return 0
-	local server_net server_mask prefix tcp_net tcp_mask
+	local server_net server_mask prefix tcp_net tcp_mask tcp_port tcp_proto
 	read -r server_net server_mask < <(awk '$1 == "server" {print $2, $3; exit}' "$OVPN_CONF")
-	if [ -n "$server_net" ] && [ -n "$server_mask" ]; then
-		prefix=$(mask_to_prefix "$server_mask") || { echo "Unsupported existing IPv4 subnet mask: $server_mask" >&2; return 1; }
-		vpn_cidr="$server_net/$prefix"; vpn_network="$server_net"; vpn_netmask="$server_mask"
-	fi
-	if [ -f /etc/openvpn/server/server-tcp.conf ]; then
-		read -r tcp_net tcp_mask < <(awk '$1 == "server" {print $2, $3; exit}' /etc/openvpn/server/server-tcp.conf)
-		if [ -n "$tcp_net" ] && [ -n "$tcp_mask" ]; then
-			prefix=$(mask_to_prefix "$tcp_mask") || { echo "Unsupported existing TCP subnet mask: $tcp_mask" >&2; return 1; }
-			tcp_cidr="$tcp_net/$prefix"; tcp_network="$tcp_net"; tcp_netmask="$tcp_mask"
-		fi
-	else
-		tcp_cidr=""; tcp_network=""; tcp_netmask=""
-	fi
+	[ -n "$server_net" ] && [ -n "$server_mask" ] || { echo "Missing IPv4 server network in $OVPN_CONF" >&2; return 1; }
+	prefix=$(mask_to_prefix "$server_mask") || { echo "Unsupported existing IPv4 subnet mask: $server_mask" >&2; return 1; }
+	vpn_cidr="$server_net/$prefix"; vpn_network="$server_net"; vpn_netmask="$server_mask"
 	port=$(awk '$1 == "port" {print $2; exit}' "$OVPN_CONF")
 	protocol=$(awk '$1 == "proto" {print $2; exit}' "$OVPN_CONF")
 	[ "$protocol" != "tcp-server" ] || protocol=tcp
-	[ ! -f /etc/openvpn/server/server-tcp.conf ] || protocol=both
+	[[ "$port" =~ ^[0-9]+$ && "$port" -ge 1 && "$port" -le 65535 ]] || { echo "Invalid installed OpenVPN port." >&2; return 1; }
+	case "$protocol" in udp|tcp) ;; *) echo "Unsupported installed OpenVPN protocol: $protocol" >&2; return 1 ;; esac
+	if [ -f /etc/openvpn/server/server-tcp.conf ]; then
+		read -r tcp_net tcp_mask < <(awk '$1 == "server" {print $2, $3; exit}' /etc/openvpn/server/server-tcp.conf)
+		[ -n "$tcp_net" ] && [ -n "$tcp_mask" ] || { echo "Missing TCP server network configuration." >&2; return 1; }
+		prefix=$(mask_to_prefix "$tcp_mask") || { echo "Unsupported existing TCP subnet mask: $tcp_mask" >&2; return 1; }
+		tcp_cidr="$tcp_net/$prefix"; tcp_network="$tcp_net"; tcp_netmask="$tcp_mask"
+		tcp_port=$(awk '$1 == "port" {print $2; exit}' /etc/openvpn/server/server-tcp.conf)
+		tcp_proto=$(awk '$1 == "proto" {print $2; exit}' /etc/openvpn/server/server-tcp.conf)
+		[ "$protocol" = udp ] && [ "$tcp_port" = "$port" ] && [ "$tcp_proto" = "tcp-server" ] || {
+			echo "UDP/TCP server configurations use inconsistent ports or protocols." >&2
+			return 1
+		}
+		protocol=both
+	else
+		tcp_cidr=""; tcp_network=""; tcp_netmask=""
+	fi
 	ip=$(awk '$1 == "local" {print $2; exit}' "$OVPN_CONF")
 	if grep -q '^server-ipv6 ' "$OVPN_CONF"; then ip6=enabled; else ip6=""; fi
 	if grep -q '^push "redirect-gateway ' "$OVPN_CONF"; then routing_mode=full; else routing_mode=split; fi
 }
-
 cidr_overlaps_local_network() {
 	local candidate="$1" candidate_start candidate_end route
 	cidr_info "$candidate" || return 0
