@@ -1010,11 +1010,16 @@ DISCONNECT_EOF
 }
 
 change_openvpn_port() {
-	local old_port old_protocol new_port remote_host conf_backup common_backup tcp_backup
+	local old_port old_protocol new_port remote_host conf_backup common_backup tcp_backup udp_common_backup tcp_common_backup
 	old_port=$(awk '$1 == "port" {print $2; exit}' "$OVPN_CONF")
 	old_protocol=$(awk '$1 == "proto" {print $2; exit}' "$OVPN_CONF")
 	[ ! -f /etc/openvpn/server/server-tcp.conf ] || old_protocol=both
-	remote_host=$(awk '$1 == "remote" {print $2; exit}' /etc/openvpn/server/client-common.txt)
+	if [ "$old_protocol" = "both" ]; then
+		ensure_dual_client_templates || return 1
+		remote_host=$(awk '$1 == "remote" {print $2; exit}' /etc/openvpn/server/client-common-udp.txt)
+	else
+		remote_host=$(awk '$1 == "remote" {print $2; exit}' /etc/openvpn/server/client-common.txt)
+	fi
 	[ -n "$old_port" ] && [ -n "$old_protocol" ] && [ -n "$remote_host" ] || {
 		echo "Could not read the current port/protocol/client endpoint."
 		return 1
@@ -1033,9 +1038,18 @@ change_openvpn_port() {
 	conf_backup=$(mktemp) || return 1
 	common_backup=$(mktemp) || { rm -f "$conf_backup"; return 1; }
 	tcp_backup=$(mktemp) || { rm -f "$conf_backup" "$common_backup"; return 1; }
-	cp -p "$OVPN_CONF" "$conf_backup" || { rm -f "$conf_backup" "$common_backup" "$tcp_backup"; return 1; }
-	cp -p /etc/openvpn/server/client-common.txt "$common_backup" || { rm -f "$conf_backup" "$common_backup" "$tcp_backup"; return 1; }
-	if [ "$old_protocol" = "both" ]; then cp -p /etc/openvpn/server/server-tcp.conf "$tcp_backup" || { rm -f "$conf_backup" "$common_backup" "$tcp_backup"; return 1; }; fi
+	if [ "$old_protocol" = "both" ]; then
+		udp_common_backup=$(mktemp) || { rm -f "$conf_backup" "$common_backup" "$tcp_backup"; return 1; }
+		tcp_common_backup=$(mktemp) || { rm -f "$conf_backup" "$common_backup" "$tcp_backup" "$udp_common_backup"; return 1; }
+	fi
+	cp -p "$OVPN_CONF" "$conf_backup" || { rm -f "$conf_backup" "$common_backup" "$tcp_backup" "$udp_common_backup" "$tcp_common_backup"; return 1; }
+	if [ "$old_protocol" = "both" ]; then
+		cp -p /etc/openvpn/server/client-common-udp.txt "$udp_common_backup" || { rm -f "$conf_backup" "$common_backup" "$tcp_backup" "$udp_common_backup" "$tcp_common_backup"; return 1; }
+		cp -p /etc/openvpn/server/client-common-tcp.txt "$tcp_common_backup" || { rm -f "$conf_backup" "$common_backup" "$tcp_backup" "$udp_common_backup" "$tcp_common_backup"; return 1; }
+		cp -p /etc/openvpn/server/server-tcp.conf "$tcp_backup" || { rm -f "$conf_backup" "$common_backup" "$tcp_backup" "$udp_common_backup" "$tcp_common_backup"; return 1; }
+	else
+		cp -p /etc/openvpn/server/client-common.txt "$common_backup" || { rm -f "$conf_backup" "$common_backup" "$tcp_backup"; return 1; }
+	fi
 
 	if ! remove_firewall_rules; then
 		rm -f "$conf_backup" "$common_backup"
@@ -1045,10 +1059,7 @@ change_openvpn_port() {
 	sed -i "s/^port[[:space:]].*/port $new_port/" "$OVPN_CONF"
 	if [ "$old_protocol" = "both" ]; then
 		sed -i "s/^port[[:space:]].*/port $new_port/" /etc/openvpn/server/server-tcp.conf
-		sed -i -E "s/(remote[[:space:]]+$remote_host[[:space:]]+)[0-9]+/\\1$new_port/g" /etc/openvpn/server/client-common.txt
-		for common_file in /etc/openvpn/server/client-common-udp.txt /etc/openvpn/server/client-common-tcp.txt; do
-			[ ! -f "$common_file" ] || sed -i -E "s/(remote[[:space:]]+$remote_host[[:space:]]+)[0-9]+/\\1$new_port/g" "$common_file"
-		done
+		sed -i -E "s/(remote[[:space:]]+$remote_host[[:space:]]+)[0-9]+/\\1$new_port/g" /etc/openvpn/server/client-common-udp.txt /etc/openvpn/server/client-common-tcp.txt
 	else
 		sed -i "s/^remote[[:space:]].*/remote $remote_host $new_port/" /etc/openvpn/server/client-common.txt
 	fi
@@ -1057,7 +1068,7 @@ change_openvpn_port() {
 	if grep -q '^server-ipv6 ' "$OVPN_CONF"; then ip6="enabled"; else ip6=""; fi
 
 	if create_firewall_rules && update_selinux && restart_openvpn_service; then
-		rm -f "$conf_backup" "$common_backup" "$tcp_backup"
+		rm -f "$conf_backup" "$common_backup" "$tcp_backup" "$udp_common_backup" "$tcp_common_backup"
 		echo "OpenVPN port changed to $new_port/$old_protocol."
 		echo "Re-export existing client profiles so they use the new port."
 		return 0
@@ -1066,15 +1077,20 @@ change_openvpn_port() {
 	echo "Port update failed; restoring the previous configuration."
 	remove_firewall_rules || true
 	cp -p "$conf_backup" "$OVPN_CONF"
-	cp -p "$common_backup" /etc/openvpn/server/client-common.txt
-	[ "$old_protocol" != "both" ] || cp -p "$tcp_backup" /etc/openvpn/server/server-tcp.conf
+	if [ "$old_protocol" = "both" ]; then
+		cp -p "$udp_common_backup" /etc/openvpn/server/client-common-udp.txt
+		cp -p "$tcp_common_backup" /etc/openvpn/server/client-common-tcp.txt
+		cp -p "$tcp_backup" /etc/openvpn/server/server-tcp.conf
+	else
+		cp -p "$common_backup" /etc/openvpn/server/client-common.txt
+	fi
 	port="$old_port"
 	protocol="$old_protocol"
 	if grep -q '^server-ipv6 ' "$OVPN_CONF"; then ip6="enabled"; else ip6=""; fi
 	create_firewall_rules || true
 	update_selinux || true
 	restart_openvpn_service || true
-	rm -f "$conf_backup" "$common_backup" "$tcp_backup"
+	rm -f "$conf_backup" "$common_backup" "$tcp_backup" "$udp_common_backup" "$tcp_common_backup"
 	return 1
 }
 
