@@ -1180,10 +1180,12 @@ change_openvpn_port() {
 	}
 	echo
 	echo "Current OpenVPN port: $old_port/$old_protocol"
-	read -rp "New port (1-65535): " new_port
+	read -rp "New port (1-65535, or b to cancel): " new_port
+	[[ "$new_port" =~ ^[bB]$ || -z "$new_port" ]] && { echo "Port change cancelled. No changes were made."; return 0; }
 	until [[ "$new_port" =~ ^[0-9]+$ && "$new_port" -ge 1 && "$new_port" -le 65535 ]]; do
 		echo "Invalid port."
-		read -rp "New port (1-65535): " new_port
+		read -rp "New port (1-65535, or b to cancel): " new_port
+		[[ "$new_port" =~ ^[bB]$ || -z "$new_port" ]] && { echo "Port change cancelled. No changes were made."; return 0; }
 	done
 	[ "$new_port" != "$old_port" ] || { echo "The port is unchanged."; return 0; }
 
@@ -1233,14 +1235,16 @@ change_openvpn_port() {
 }
 
 set_client_connection_limit() {
-	check_clients
-	select_client_to "set the simultaneous connection limit for"
+	check_clients || return 0
+	select_client_to "set the simultaneous connection limit for" || { echo "Cancelled. No changes were made."; return 0; }
 	ensure_client_control_scripts
 	local limit
-	read -rp "Maximum simultaneous connections for $client (positive integer): " limit
+	read -rp "Maximum simultaneous connections for $client (positive integer, or b to cancel): " limit
+	[[ "$limit" =~ ^[bB]$ || -z "$limit" ]] && { echo "Cancelled. No changes were made."; return 0; }
 	until [[ "$limit" =~ ^[1-9][0-9]*$ ]]; do
-		echo "Enter a positive integer."
+		echo "Enter a positive integer or b to cancel."
 		read -rp "Maximum simultaneous connections for $client: " limit
+		[[ "$limit" =~ ^[bB]$ || -z "$limit" ]] && { echo "Cancelled. No changes were made."; return 0; }
 	done
 	printf '%s\n' "$limit" > "/etc/openvpn/server/client-limits/$client"
 	chown root:"$group_name" "/etc/openvpn/server/client-limits/$client"
@@ -1250,15 +1254,16 @@ set_client_connection_limit() {
 }
 
 manage_client_authentication() {
-	check_clients
-	select_client_to "configure username/password for"
+	check_clients || return 0
+	select_client_to "configure username/password for" || { echo "Cancelled. No changes were made."; return 0; }
 	ensure_client_control_scripts
 	local db="/etc/openvpn/server/client-auth.db" tmp username password confirm salt hash action
 
 	if client_auth_enabled "$client"; then
 		echo "$client currently has username/password authentication enabled."
-		read -rp "Update credentials, disable authentication, or keep current? [u/d/N]: " action
+		read -rp "Update credentials, disable authentication, keep current, or b to go back? [u/d/N/b]: " action
 		case "$action" in
+			b|B) echo "Cancelled. No changes were made."; return 0 ;;
 			u|U) ;;
 			d|D)
 				tmp=$(mktemp "$db.XXXXXX") || return 1
@@ -1275,19 +1280,23 @@ manage_client_authentication() {
 		echo "Set a unique username and password for $client."
 	fi
 
-	read -rp "Username (letters, numbers, dot, underscore, hyphen): " username
+	read -rp "Username (or b to cancel): " username
+	[[ "$username" =~ ^[bB]$ || -z "$username" ]] && { echo "Cancelled. No changes were made."; return 0; }
 	until [[ "$username" =~ ^[A-Za-z0-9_.-]{1,64}$ ]]; do
 		echo "Invalid username."
-		read -rp "Username: " username
+		read -rp "Username (or b to cancel): " username
+		[[ "$username" =~ ^[bB]$ || -z "$username" ]] && { echo "Cancelled. No changes were made."; return 0; }
 	done
 	if awk -F '\t' -v user="$username" -v cn="$client" '$1 != cn && $2 == user { found=1 } END { exit !found }' "$db"; then
 		echo "That username is already assigned to another client."
 		return 1
 	fi
-	read -rsp "Password: " password; echo
+	read -rsp "Password (or type b to cancel): " password; echo
+	[[ "$password" =~ ^[bB]$ ]] && { unset password; echo "Cancelled. No changes were made."; return 0; }
 	[ -n "$password" ] || { echo "Password cannot be empty."; return 1; }
 	read -rsp "Confirm password: " confirm; echo
-	[ "$password" = "$confirm" ] || { echo "Passwords do not match."; return 1; }
+	[[ "$confirm" =~ ^[bB]$ ]] && { unset password confirm; echo "Cancelled. No changes were made."; return 0; }
+	[ "$password" = "$confirm" ] || { unset password confirm; echo "Passwords do not match."; return 1; }
 
 	salt=$(openssl rand -hex 8) || return 1
 	hash=$(printf '%s' "$password" | openssl passwd -6 -salt "$salt") || return 1
@@ -1549,18 +1558,24 @@ finish_setup() {
 
 select_menu_option() {
 	echo
-	echo "OpenVPN is already installed."
+	echo "OpenVPN Manager"
 	echo
-	echo "Select an option:"
+	echo "CLIENT MANAGEMENT"
 	echo "   1) Add a new client"
-	echo "   2) Export config for an existing client"
+	echo "   2) Export client configuration"
 	echo "   3) List existing clients"
-	echo "   4) Revoke an existing client"
-	echo "   5) Remove OpenVPN"
-	echo "   6) Exit"
+	echo "   4) Revoke a client"
+	echo
+	echo "CLIENT SETTINGS"
+	echo "   5) Set per-client simultaneous connection limit"
+	echo "   6) Manage per-client username/password"
+	echo
+	echo "SERVER SETTINGS"
 	echo "   7) Change OpenVPN port"
-	echo "   8) Set per-client simultaneous connection limit"
-	echo "   9) Manage per-client username/password"
+	echo
+	echo "SYSTEM"
+	echo "   8) Remove OpenVPN"
+	echo "   9) Exit"
 	read -rp "Option: " option
 	until [[ "$option" =~ ^[1-9]$ ]]; do
 		echo "$option: invalid selection."
@@ -1575,8 +1590,8 @@ show_clients() {
 enter_client_name() {
 	echo
 	echo "Provide a name for the client:"
-	read -rp "Name: " unsanitized_client
-	[ -z "$unsanitized_client" ] && abort_and_exit
+	read -rp "Name (or b to go back): " unsanitized_client
+	[[ "$unsanitized_client" =~ ^[bB]$ || -z "$unsanitized_client" ]] && { echo "Cancelled. No changes were made."; return 1; }
 	set_client_name
 	while [[ -z "$client" || -e /etc/openvpn/server/easy-rsa/pki/issued/"$client".crt ]]; do
 		if [ -z "$client" ]; then
@@ -1584,8 +1599,8 @@ enter_client_name() {
 		else
 			echo "$client: invalid name. Client already exists."
 		fi
-		read -rp "Name: " unsanitized_client
-		[ -z "$unsanitized_client" ] && abort_and_exit
+		read -rp "Name (or b to go back): " unsanitized_client
+		[[ "$unsanitized_client" =~ ^[bB]$ || -z "$unsanitized_client" ]] && { echo "Cancelled. No changes were made."; return 1; }
 		set_client_name
 	done
 }
@@ -1613,7 +1628,7 @@ check_clients() {
 	if [[ "$num_of_clients" = 0 ]]; then
 		echo
 		echo "There are no existing clients!"
-		exit 1
+		return 1
 	fi
 }
 
@@ -1629,12 +1644,12 @@ select_client_to() {
 	echo
 	echo "Select the client to $1:"
 	show_clients
-	read -rp "Client: " client_num
-	[ -z "$client_num" ] && abort_and_exit
-	until [[ "$client_num" =~ ^[0-9]+$ && "$client_num" -le "$num_of_clients" ]]; do
-		echo "$client_num: invalid selection."
-		read -rp "Client: " client_num
-		[ -z "$client_num" ] && abort_and_exit
+	read -rp "Client (number or b to go back): " client_num
+	[[ "$client_num" =~ ^[bB]$ ]] && return 1
+	until [[ "$client_num" =~ ^[0-9]+$ && "$client_num" -ge 1 && "$client_num" -le "$num_of_clients" ]]; do
+		echo "$client_num: invalid selection. Enter a listed number or b to go back."
+		read -rp "Client (number or b to go back): " client_num
+		[[ "$client_num" =~ ^[bB]$ ]] && return 1
 	done
 	client=$(tail -n +2 /etc/openvpn/server/easy-rsa/pki/index.txt | grep "^V" | cut -d '=' -f 2 | sed -n "$client_num"p)
 }
@@ -1810,7 +1825,7 @@ fi
 if [ "$list_clients" = 1 ]; then
 	show_header
 	print_check_clients
-	check_clients
+	check_clients || exit 1
 	echo
 	show_clients
 	print_client_total
@@ -1900,76 +1915,63 @@ if [[ ! -e "$OVPN_CONF" ]]; then
 	finish_setup
 else
 	show_header
-	select_menu_option
-	case "$option" in
-		1)
-			enter_client_name
-			build_client_config
-			new_client
-			print_client_action added
-			exit 0
-		;;
-		2)
-			check_clients
-			select_client_to export
-			new_client
-			print_client_action exported
-			exit 0
-		;;
-		3)
-			print_check_clients
-			check_clients
-			echo
-			show_clients
-			print_client_total
-			exit 0
-		;;
-		4)
-			check_clients
-			select_client_to revoke
-			confirm_revoke_client
-			if [[ "$revoke" =~ ^[yY]$ ]]; then
-				print_revoke_client
-				revoke_client_ovpn
-				print_client_revoked
-				exit 0
-			else
-				print_client_revocation_aborted
-				exit 1
-			fi
-		;;
-		5)
-			confirm_remove_ovpn
-			if [[ "$remove" =~ ^[yY]$ ]]; then
-				print_remove_ovpn
-				remove_firewall_rules
-				disable_ovpn_service
-				remove_sysctl_rules
-				remove_rclocal_rules
-				remove_pkgs
-				print_ovpn_removed
-				exit 0
-			else
-				print_ovpn_removal_aborted
-				exit 1
-			fi
-		;;
-		6)
-			exit 0
-		;;
-		7)
-			change_openvpn_port
-			exit $?
-		;;
-		8)
-			set_client_connection_limit
-			exit $?
-		;;
-		9)
-			manage_client_authentication
-			exit $?
-		;;
-	esac
+	while true; do
+		select_menu_option
+		case "$option" in
+			1)
+				if enter_client_name; then
+					build_client_config
+					new_client
+					print_client_action added
+				fi
+			;;
+			2)
+				if check_clients && select_client_to export; then
+					new_client
+					print_client_action exported
+				fi
+			;;
+			3)
+				print_check_clients
+				if check_clients; then
+					echo
+					show_clients
+					print_client_total
+				fi
+			;;
+			4)
+				if check_clients && select_client_to revoke; then
+					confirm_revoke_client
+					if [[ "$revoke" =~ ^[yY]$ ]]; then
+						print_revoke_client
+						revoke_client_ovpn
+						print_client_revoked
+					else
+						print_client_revocation_aborted
+					fi
+				fi
+			;;
+			5) set_client_connection_limit ;;
+			6) manage_client_authentication ;;
+			7) change_openvpn_port ;;
+			8)
+				confirm_remove_ovpn
+				if [[ "$remove" =~ ^[yY]$ ]]; then
+					print_remove_ovpn
+					remove_firewall_rules
+					disable_ovpn_service
+					remove_sysctl_rules
+					remove_rclocal_rules
+					remove_pkgs
+					print_ovpn_removed
+					exit 0
+				else
+					print_ovpn_removal_aborted
+				fi
+			;;
+			9) exit 0 ;;
+		esac
+	done
 fi
 }
 
