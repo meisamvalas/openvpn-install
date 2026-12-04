@@ -1839,50 +1839,73 @@ select_initial_menu_option() {
 
 change_routing_mode() {
 	local -a choices=("Full tunnel (route all client internet traffic through VPN)" "Split tunnel (only route VPN network traffic)" "Back")
+	local desired old_mode backup tcp_backup conf
 	tui_select "SERVER SETTINGS / ROUTING" "↑/↓ Navigate   Enter Select   Esc Back" "${choices[@]}" || return 0
-	case "$MENU_SELECTION" in
-		0)
-			for conf in "$OVPN_CONF" /etc/openvpn/server/server-tcp.conf; do
-				[ -f "$conf" ] || continue
-				grep -q '^push "redirect-gateway ' "$conf" || echo 'push "redirect-gateway def1 ipv6 bypass-dhcp"' >> "$conf"
-			done
-			routing_mode=full
-			;;
-		1)
-			for conf in "$OVPN_CONF" /etc/openvpn/server/server-tcp.conf; do
-				[ -f "$conf" ] || continue
-				sed -i '/^push "redirect-gateway /d' "$conf"
-			done
-			routing_mode=split
-			;;
-		*) return 0 ;;
-	esac
+	case "$MENU_SELECTION" in 0) desired=full ;; 1) desired=split ;; *) return 0 ;; esac
+	[ "$desired" != "$routing_mode" ] || { echo "Routing mode is unchanged."; return 0; }
+	old_mode="$routing_mode"
+	backup=$(mktemp) || return 1
+	cp -p "$OVPN_CONF" "$backup" || { rm -f "$backup"; return 1; }
+	if [ -f /etc/openvpn/server/server-tcp.conf ]; then
+		tcp_backup=$(mktemp) || { rm -f "$backup"; return 1; }
+		cp -p /etc/openvpn/server/server-tcp.conf "$tcp_backup" || { rm -f "$backup" "$tcp_backup"; return 1; }
+	fi
+	for conf in "$OVPN_CONF" /etc/openvpn/server/server-tcp.conf; do
+		[ -f "$conf" ] || continue
+		if [ "$desired" = full ]; then
+			grep -q '^push "redirect-gateway ' "$conf" || echo 'push "redirect-gateway def1 ipv6 bypass-dhcp"' >> "$conf"
+		else
+			sed -i '/^push "redirect-gateway /d' "$conf"
+		fi
+	done
 	if restart_openvpn_service; then
+		routing_mode="$desired"
+		rm -f "$backup" "$tcp_backup"
 		echo "Routing mode changed to $routing_mode tunnel."
 	else
-		echo "Could not restart OpenVPN. Check service status and configuration."
+		cp -p "$backup" "$OVPN_CONF"
+		[ ! -f /etc/openvpn/server/server-tcp.conf ] || cp -p "$tcp_backup" /etc/openvpn/server/server-tcp.conf
+		routing_mode="$old_mode"
+		restart_openvpn_service || true
+		rm -f "$backup" "$tcp_backup"
+		echo "Could not restart OpenVPN; the previous routing configuration was restored."
 		return 1
 	fi
 }
-
 change_dns_settings() {
-	local original_conf="$OVPN_CONF" conf
+	local original_conf="$OVPN_CONF" conf udp_backup tcp_backup=""
+	udp_backup=$(mktemp) || return 1
+	cp -p "$OVPN_CONF" "$udp_backup" || { rm -f "$udp_backup"; return 1; }
+	if [ -f /etc/openvpn/server/server-tcp.conf ]; then
+		tcp_backup=$(mktemp) || { rm -f "$udp_backup"; return 1; }
+		cp -p /etc/openvpn/server/server-tcp.conf "$tcp_backup" || { rm -f "$udp_backup" "$tcp_backup"; return 1; }
+	fi
 	select_dns
 	for conf in "$OVPN_CONF" /etc/openvpn/server/server-tcp.conf; do
 		[ -f "$conf" ] || continue
 		sed -i '/^push "dhcp-option DNS /d' "$conf"
 		OVPN_CONF="$conf"
-		create_dns_config || { OVPN_CONF="$original_conf"; echo "Could not write DNS settings."; return 1; }
+		if ! create_dns_config; then
+			cp -p "$udp_backup" "$original_conf"
+			[ ! -f /etc/openvpn/server/server-tcp.conf ] || cp -p "$tcp_backup" /etc/openvpn/server/server-tcp.conf
+			OVPN_CONF="$original_conf"; rm -f "$udp_backup" "$tcp_backup"
+			echo "Could not write DNS settings; previous settings were restored."
+			return 1
+		fi
 	done
 	OVPN_CONF="$original_conf"
 	if restart_openvpn_service; then
+		rm -f "$udp_backup" "$tcp_backup"
 		echo "Client DNS settings updated."
 	else
-		echo "DNS settings were written, but OpenVPN could not restart. Check service status."
+		cp -p "$udp_backup" "$original_conf"
+		[ ! -f /etc/openvpn/server/server-tcp.conf ] || cp -p "$tcp_backup" /etc/openvpn/server/server-tcp.conf
+		restart_openvpn_service || true
+		rm -f "$udp_backup" "$tcp_backup"
+		echo "Could not restart OpenVPN; the previous DNS settings were restored."
 		return 1
 	fi
 }
-
 show_server_configuration() {
 	echo
 	echo "OpenVPN server configuration"
