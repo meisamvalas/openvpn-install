@@ -208,9 +208,9 @@ jobs:
           source = pathlib.Path("openvpn-install.sh").read_text()
 
           def extract_hook(filename, marker):
-              header = f"cat > \"$base/{filename}\" <<'{marker}'\n"
+              header = f"cat > \"$base/{filename}\" <<'{marker}'\\n"
               start = source.index(header) + len(header)
-              end = source.index(f"\n{marker}", start)
+              end = source.index(f"\\n{marker}", start)
               return source[start:end]
 
           with tempfile.TemporaryDirectory() as tmp:
@@ -234,17 +234,65 @@ jobs:
                   ["openssl", "passwd", "-6", "-salt", "ci-test-salt", "-stdin"],
                   input=password, text=True, capture_output=True, check=True
               ).stdout.strip()
-              # Certificate-only clients skip auth-user-pass-verify; their certificate is sufficient.
+              (base / "client-auth.db").write_text(
+                  f"client1\\tuser1\\t{password_hash}\\nclient2\\tuser2\\t{password_hash}\\n"
+              )
+              (base / "auth-lockout-policy").write_text("5 900\\n")
+              (base / "client-limits" / "client1").write_text("1\\n")
+
+              def env_for(cn, ip, port):
+                  return {
+                      **os.environ,
+                      "common_name": cn,
+                      "proto": "udp",
+                      "untrusted_ip": ip,
+                      "untrusted_port": str(port),
+                      "trusted_ip": ip,
+                      "trusted_port": str(port),
+                  }
+
+              def auth(cn, ip, port, user, secret):
+                  credentials = pathlib.Path(tmp) / "credentials"
+                  credentials.write_text(f"{user}\\n{secret}\\n")
+                  return subprocess.run(
+                      ["bash", str(base / "client-auth-verify.sh"), str(credentials)],
+                      env=env_for(cn, ip, port), capture_output=True, text=True
+                  )
+
+              def connect(cn, ip, port):
+                  return subprocess.run(
+                      ["bash", str(base / "client-connect.sh")],
+                      env=env_for(cn, ip, port), capture_output=True, text=True
+                  )
+
+              def disconnect(cn, ip, port):
+                  return subprocess.run(
+                      ["bash", str(base / "client-disconnect.sh")],
+                      env=env_for(cn, ip, port), capture_output=True, text=True
+                  )
+
+              # Password verification, one-time auth marker and concurrent-session cap.
+              assert auth("client1", "198.51.100.10", 53000, "user1", "wrong-password").returncode != 0
+              assert not list((base / "auth-success").glob("client1.*.auth"))
+              assert auth("client1", "198.51.100.10", 53000, "user1", password).returncode == 0
+              assert connect("client1", "198.51.100.10", 53000).returncode == 0
+              assert connect("client1", "198.51.100.10", 53000).returncode != 0
+              assert auth("client1", "198.51.100.11", 53001, "user1", password).returncode == 0
+              assert connect("client1", "198.51.100.11", 53001).returncode != 0
+              assert disconnect("client1", "198.51.100.10", 53000).returncode == 0
+              assert auth("client1", "198.51.100.11", 53001, "user1", password).returncode == 0
+              assert connect("client1", "198.51.100.11", 53001).returncode == 0
+
+              # Certificate-only clients skip auth-user-pass-verify in normal operation.
               assert connect("certonly", "198.51.100.12", 53002).returncode == 0
-              # Supplying credentials for a CN without a username/password record is rejected.
               assert auth("certonly", "198.51.100.12", 53002, "unexpected", "unexpected").returncode != 0
 
-              (base / "client-auth.db").write_text(
-                  f"client1\tuser1\t{password_hash}\nclient2\tuser2\t{password_hash}\n"
-              )
-              (base / "auth-lockout-policy").write_text("1 900\n")
+              # Lockout is enforced per certificate and resets after the configured window.
+              (base / "auth-lockout-policy").write_text("1 900\\n")
               assert auth("client2", "198.51.100.13", 53003, "user2", "wrong-password").returncode != 0
               assert auth("client2", "198.51.100.13", 53003, "user2", password).returncode != 0
+              (base / "auth-lockout-policy").write_text("5 900\\n")
+              assert auth("client2", "198.51.100.13", 53003, "user2", password).returncode == 0
 
           print("Authentication, lockout, one-time auth markers and per-client session limits passed.")
           PY
