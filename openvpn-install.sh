@@ -2111,6 +2111,7 @@ change_dns_settings() {
 	fi
 }
 show_server_configuration() {
+	local dns_lines cert_lifetime lock_attempts lock_seconds min_password
 	echo
 	echo "OpenVPN server configuration"
 	echo "  Protocol      : $protocol"
@@ -2118,12 +2119,20 @@ show_server_configuration() {
 	echo "  Primary subnet: $vpn_cidr"
 	[ -z "$tcp_cidr" ] || echo "  TCP subnet    : $tcp_cidr"
 	echo "  Routing       : $routing_mode tunnel"
+	dns_lines=$(awk -F 'DNS |"' '/^push "dhcp-option DNS / {print $2}' "$OVPN_CONF" | paste -sd ',' -)
+	[ -n "$dns_lines" ] || dns_lines="Not configured"
+	echo "  Client DNS    : $dns_lines"
+	cert_lifetime=$(cat /etc/openvpn/server/cert-validity-days 2>/dev/null || echo "Unknown")
+	echo "  Cert lifetime : $cert_lifetime days"
+	read -r lock_attempts lock_seconds < /etc/openvpn/server/auth-lockout-policy 2>/dev/null || { lock_attempts=5; lock_seconds=900; }
+	read -r min_password < /etc/openvpn/server/auth-password-min-length 2>/dev/null || min_password=12
+	echo "  Auth policy   : min $min_password chars; $lock_attempts failures / $((lock_seconds / 60)) min lockout"
+	echo "  Security      : AES-256-GCM, TLS 1.2+, tls-crypt"
 	echo "  UDP service   : $(systemctl is-active openvpn-server@server.service 2>/dev/null || systemctl is-active openvpn@server.service 2>/dev/null || true)"
 	if [ -f /etc/openvpn/server/server-tcp.conf ]; then
 		echo "  TCP service   : $(systemctl is-active openvpn-server@server-tcp.service 2>/dev/null || systemctl is-active openvpn@server-tcp.service 2>/dev/null || true)"
 	fi
 }
-
 manage_auth_lockout_policy() {
 	ensure_client_control_scripts || return 1
 	local attempts seconds minutes min_length tmp_policy tmp_length backup_policy backup_length old_attempts old_seconds old_min_length
