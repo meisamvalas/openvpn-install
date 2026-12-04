@@ -2480,6 +2480,11 @@ ovpnsetup() {
 
 export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 
+if [ "${BASH_SOURCE[0]}" = "-" ] && [ ! -t 0 ]; then
+	echo "Do not pipe this installer into bash; download it to a file and run it from an interactive SSH terminal." >&2
+	exit 1
+fi
+
 OVPN_CONF="/etc/openvpn/server/server.conf"
 
 auto=0
