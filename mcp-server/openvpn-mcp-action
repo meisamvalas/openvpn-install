@@ -67,6 +67,11 @@ case "$ACTION" in
     case ",$ARG," in *,openvpn@server-tcp.service,*) systemctl cat openvpn@server-tcp.service >/dev/null 2>&1 && systemctl restart openvpn@server-tcp.service ;; esac
     echo "Approved OpenVPN service unit(s) restarted."
     ;;
+  set-port)
+    [[ "$ARG" =~ ^[0-9]{1,5}$ ]] && (( 10#$ARG >= 1 && 10#$ARG <= 65535 )) || { echo "Port must be an integer from 1 to 65535." >&2; exit 2; }
+    [ -x "$INSTALLER" ] || { echo "OpenVPN installer helper is missing." >&2; exit 3; }
+    exec "$INSTALLER" --changeport "$ARG"
+    ;;
   set-routing)
     [ -f "$OVPN_DIR/server.conf" ] || { echo "OpenVPN is not installed." >&2; exit 3; }
     [[ "$ARG" == "full" || "$ARG" == "split" ]] || { echo "Routing must be full or split." >&2; exit 2; }
