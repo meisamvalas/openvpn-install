@@ -424,7 +424,7 @@ cidr_info() {
 	local cidr="$1" address prefix value mask start end
 	[[ "$cidr" =~ ^([0-9]{1,3}[.]){3}[0-9]{1,3}/([0-9]{1,2})$ ]] || return 1
 	address="${cidr%/*}"; prefix="${cidr##*/}"
-	[[ "$prefix" =~ ^[0-9]+$ ]] && (( prefix >= 16 && prefix <= 29 )) || return 1
+	[[ "$prefix" =~ ^[0-9]+$ ]] && (( prefix >= 0 && prefix <= 32 )) || return 1
 	value=$(ipv4_to_int "$address") || return 1
 	mask=$(( (0xFFFFFFFF << (32 - prefix)) & 0xFFFFFFFF ))
 	start=$(( value & mask ))
@@ -436,7 +436,8 @@ cidr_info() {
 }
 
 is_private_vpn_network() {
-	local value
+	local value prefix="${1##*/}"
+	[[ "$prefix" =~ ^[0-9]+$ ]] && (( prefix >= 16 && prefix <= 29 )) || return 1
 	cidr_info "$1" || return 1
 	value=$CIDR_START
 	(( (value >= 0x0A000000 && value <= 0x0AFFFFFF) ||
