@@ -309,7 +309,7 @@ check_args() {
 		esac
 	fi
 	if [ -n "$server_port" ]; then
-		if [[ ! "$server_port" =~ ^[0-9]+$ || "$server_port" -gt 65535 ]]; then
+		if [[ ! "$server_port" =~ ^[0-9]+$ || "$server_port" -lt 1 || "$server_port" -gt 65535 ]]; then
 			exiterr "Invalid port. Must be an integer between 1 and 65535."
 		fi
 	fi
@@ -1429,13 +1429,9 @@ update_sysctl() {
 		# Enable net.ipv6.conf.all.forwarding for the system
 		echo "net.ipv6.conf.all.forwarding=1" >> "$conf_fwd"
 	fi
-	# Optimize sysctl settings such as TCP buffer sizes
-	base_url="https://github.com/hwdsl2/vpn-extras/releases/download/v1.0.0"
-	conf_url="$base_url/sysctl-ovpn-$os"
-	[ "$auto" != 0 ] && conf_url="${conf_url}-auto"
-	wget -t 3 -T 30 -q -O "$conf_opt" "$conf_url" 2>/dev/null \
-		|| curl -m 30 -fsL "$conf_url" -o "$conf_opt" 2>/dev/null \
-		|| { /bin/rm -f "$conf_opt"; touch "$conf_opt"; }
+	# Keep sysctl defaults conservative and self-contained; do not download
+	# runtime configuration from a third-party repository.
+	: > "$conf_opt"
 	# Enable TCP BBR congestion control if kernel version >= 4.20
 	if modprobe -q tcp_bbr \
 		&& printf '%s\n%s' "4.20" "$(uname -r)" | sort -C -V \
