@@ -55,24 +55,27 @@ def _valid_client_name(name: str) -> str:
 
 
 def _client_records() -> list[dict[str, str]]:
-    index = OPENVPN_DIR / "easy-rsa/pki/index.txt"
-    if not index.is_file():
-        raise RuntimeError("OpenVPN PKI index was not found. Is OpenVPN installed?")
-    records: list[dict[str, str]] = []
-    for line in index.read_text(encoding="utf-8", errors="replace").splitlines():
-        fields = line.split("\t")
-        if len(fields) < 6 or fields[0] not in ("V", "R", "E"):
-            continue
-        match = re.search(r"/CN=([^/]+)", fields[5])
-        if not match:
-            continue
-        records.append({
-            "name": match.group(1),
-            "status": {"V": "valid", "R": "revoked", "E": "expired"}.get(fields[0], "unknown"),
-            "expires": fields[1],
-        })
+    # PKI files are intentionally root-only. Ask the fixed, allowlisted helper
+    # for a sanitized inventory instead of granting the MCP account filesystem
+    # access to the Easy-RSA directory.
+    result = _run(["sudo", "-n", ACTION_WRAPPER, "list-clients"], timeout=10)
+    if result.returncode != 0:
+        detail = _redact((result.stderr or result.stdout or "privileged inventory helper failed").strip())
+        raise RuntimeError(detail)
+    try:
+        records = json.loads(result.stdout)
+    except json.JSONDecodeError as exc:
+        raise RuntimeError("Client inventory helper returned invalid data.") from exc
+    if not isinstance(records, list) or any(
+        not isinstance(row, dict)
+        or set(row) != {"name", "status", "expires"}
+        or not isinstance(row["name"], str)
+        or not isinstance(row["status"], str)
+        or not isinstance(row["expires"], str)
+        for row in records
+    ):
+        raise RuntimeError("Client inventory helper returned an unexpected schema.")
     return records
-
 
 def _service_units() -> list[str]:
     if not (OPENVPN_DIR / "server.conf").is_file():
