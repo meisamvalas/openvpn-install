@@ -940,11 +940,17 @@ show_start_setup() {
 }
 
 disable_limitnproc() {
-	# If running inside a container, disable LimitNPROC to prevent conflicts
+	# If running inside a container, apply the override to every OpenVPN instance.
 	if systemd-detect-virt -cq; then
-		mkdir /etc/systemd/system/openvpn-server@server.service.d/ 2>/dev/null
-		echo "[Service]
-LimitNPROC=infinity" > /etc/systemd/system/openvpn-server@server.service.d/disable-limitnproc.conf
+		local unit_prefix instance
+		if [ "$os" = "openSUSE" ]; then unit_prefix="openvpn@"; else unit_prefix="openvpn-server@"; fi
+		for instance in server server-tcp; do
+			[ "$instance" != "server-tcp" ] || [ -f /etc/openvpn/server/server-tcp.conf ] || continue
+			local dropin_dir="/etc/systemd/system/${unit_prefix}${instance}.service.d"
+			mkdir -p "$dropin_dir" || return 1
+			printf '[Service]\\nLimitNPROC=infinity\\n' > "$dropin_dir/disable-limitnproc.conf" || return 1
+		done
+		systemctl daemon-reload || return 1
 	fi
 }
 
@@ -2348,8 +2354,8 @@ disable_ovpn_service() {
 		[ ! -f /etc/openvpn/server/server-tcp.conf ] || systemctl disable --now openvpn@server-tcp.service
 		systemctl disable --now openvpn@server.service
 	fi
-	rm -f /etc/systemd/system/openvpn-server@server.service.d/disable-limitnproc.conf
-	rm -rf /etc/systemd/system/openvpn@server.service.d
+	rm -rf /etc/systemd/system/openvpn-server@server.service.d /etc/systemd/system/openvpn-server@server-tcp.service.d
+	rm -rf /etc/systemd/system/openvpn@server.service.d /etc/systemd/system/openvpn@server-tcp.service.d
 	systemctl daemon-reload
 }
 
