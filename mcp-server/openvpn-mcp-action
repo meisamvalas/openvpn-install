@@ -22,18 +22,18 @@ case "$ACTION" in
     ;;
   restart)
     [[ -f /etc/openvpn/server/server.conf ]] || { echo "OpenVPN is not installed." >&2; exit 3; }
-    units=()
-    for unit in openvpn-server@server.service openvpn@server.service; do
-      if systemctl cat "$unit" >/dev/null 2>&1; then units+=("$unit"); fi
+    [[ -n "$ARG" ]] || { echo "Approved service unit list is required." >&2; exit 2; }
+    IFS=',' read -r -a units <<< "$ARG"
+    (("\${#units[@]}" > 0)) || { echo "No service units supplied." >&2; exit 2; }
+    for unit in "\${units[@]}"; do
+      case "$unit" in
+        openvpn-server@server.service|openvpn@server.service|openvpn-server@server-tcp.service|openvpn@server-tcp.service) ;;
+        *) echo "Unsupported service unit." >&2; exit 2 ;;
+      esac
+      systemctl cat "$unit" >/dev/null 2>&1 || { echo "Approved service unit is unavailable: $unit" >&2; exit 4; }
     done
-    if [[ -f /etc/openvpn/server/server-tcp.conf ]]; then
-      for unit in openvpn-server@server-tcp.service openvpn@server-tcp.service; do
-        if systemctl cat "$unit" >/dev/null 2>&1; then units+=("$unit"); fi
-      done
-    fi
-    (("${#units[@]}" > 0)) || { echo "No supported OpenVPN service units found." >&2; exit 4; }
-    for unit in "${units[@]}"; do systemctl restart "$unit"; done
-    printf 'Restarted: %s\n' "${units[*]}"
+    for unit in "\${units[@]}"; do systemctl restart "$unit"; done
+    printf 'Restarted: %s\\n' "\${units[*]}"
     ;;
   *)
     echo "Unsupported action." >&2
