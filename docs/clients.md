@@ -23,4 +23,4 @@ Run `sudo bash openvpn-install.sh --help` for the authoritative options supporte
 
 ## Related documentation
 
-See [the main README](../README.md) for installation, protocol, firewall, security, and validation notes. The general [VPN guide](vpn-book.md) provides additional client setup background.
+See [the main README](../README.md) for installation, protocol, firewall, security, and validation notes. For client application setup, use the official [OpenVPN client documentation](https://openvpn.net/vpn-client/).
