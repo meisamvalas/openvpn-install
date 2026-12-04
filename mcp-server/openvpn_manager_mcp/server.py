@@ -202,8 +202,8 @@ def openvpn_propose_action(
 ) -> str:
     """Prepare a supported OpenVPN change without applying it.
 
-    Actions: add_client, revoke_client, restart_service, set_routing,
-    set_dns, set_client_limit. Every change requires a separate approval call.
+    Actions: add_client, revoke_client, restart_service, set_port,
+    set_routing, set_dns, set_client_limit. Every change requires a separate approval call.
     """
     try:
         allowed = {"add_client", "revoke_client", "restart_service",
