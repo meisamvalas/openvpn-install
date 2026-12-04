@@ -265,45 +265,9 @@ def openvpn_approve_action(plan_id: str, approval_phrase: str) -> str:
         return f"OpenVPN action failed: {type(exc).__name__}: {exc}"
 
 
-def _bearer_guard(app: Callable[..., Awaitable[None]], token: str) -> Callable[..., Awaitable[None]]:
-    async def guarded(scope: dict[str, Any], receive: Callable[..., Awaitable[Any]],
-                      send: Callable[..., Awaitable[None]]) -> None:
-        if scope.get("type") != "http":
-            await app(scope, receive, send)
-            return
-        headers = dict(scope.get("headers", []))
-        supplied = headers.get(b"authorization", b"").decode("latin-1")
-        expected = f"Bearer {token}"
-        if not hmac.compare_digest(supplied, expected):
-            body = b'{"error":"unauthorized"}'
-            await send({"type": "http.response.start", "status": 401,
-                        "headers": [(b"content-type", b"application/json"),
-                                    (b"content-length", str(len(body)).encode()),
-                                    (b"www-authenticate", b"Bearer")]})
-            await send({"type": "http.response.body", "body": body})
-            return
-        await app(scope, receive, send)
-    return guarded
-
-
 def main() -> None:
-    transport = os.getenv("OPENVPN_MCP_TRANSPORT", "stdio").strip().lower()
-    if transport == "stdio":
-        mcp.run(transport="stdio")
-        return
-    if transport != "streamable-http":
-        raise SystemExit("OPENVPN_MCP_TRANSPORT must be 'stdio' or 'streamable-http'.")
-    token = os.getenv("OPENVPN_MCP_BEARER_TOKEN", "").strip()
-    if len(token) < 32:
-        raise SystemExit("OPENVPN_MCP_BEARER_TOKEN must contain at least 32 characters.")
-    try:
-        import uvicorn
-    except ImportError as exc:
-        raise SystemExit("uvicorn is required for Streamable HTTP transport.") from exc
-    app = _bearer_guard(mcp.streamable_http_app(host="0.0.0.0"), token)
-    uvicorn.run(app, host=os.getenv("OPENVPN_MCP_HOST", "127.0.0.1"),
-                port=int(os.getenv("OPENVPN_MCP_PORT", "8765")),
-                access_log=False, proxy_headers=False)
+    # Secure MCP Tunnel launches this process over stdio on the same VPS.
+    mcp.run(transport="stdio")
 
 
 if __name__ == "__main__":
