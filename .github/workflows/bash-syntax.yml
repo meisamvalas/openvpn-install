@@ -23,7 +23,7 @@ jobs:
         run: bash -n openvpn-install.sh
       - name: Check project-owned download references
         run: |
-          if grep -R -nE 'github.com/hwdsl2/openvpn-install|github.com/Nyr/openvpn-install|get.vpnsetup.net|hwdsl2/vpn-extras' README.md README-*.md docs/clients*.md .github openvpn-install.sh; then
+          if grep -R -nE 'github.com/hwdsl2/openvpn-install|github.com/Nyr/openvpn-install|get.vpnsetup.net|hwdsl2/vpn-extras' README.md README-*.md docs/clients*.md .github/CONTRIBUTING.md .github/PULL_REQUEST_TEMPLATE.md .github/ISSUE_TEMPLATE openvpn-install.sh; then
             echo "Found a legacy upstream installer or configuration URL."
             exit 1
           fi
