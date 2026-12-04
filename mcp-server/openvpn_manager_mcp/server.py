@@ -188,8 +188,8 @@ def openvpn_propose_action(action: str, client_name: str = "") -> str:
         names = {record["name"]: record["status"] for record in records}
         if action in ("add_client", "revoke_client"):
             name = _valid_client_name(client_name)
-            if action == "add_client" and name in names and names[name] != "revoked":
-                raise ValueError("A client with that name already exists.")
+            if action == "add_client" and name in names:
+                raise ValueError("That client name already exists in the certificate database and cannot be reused.")
             if action == "revoke_client" and names.get(name) != "valid":
                 raise ValueError("Only an existing valid client certificate can be revoked.")
             args["client_name"] = name
@@ -235,9 +235,9 @@ def openvpn_approve_action(plan_id: str, approval_phrase: str) -> str:
     if action in ("add_client", "revoke_client"):
         name = _valid_client_name(args["client_name"])
         current = {record["name"]: record["status"] for record in _client_records()}
-        if action == "add_client" and name in current and current[name] != "revoked":
+        if action == "add_client" and name in current:
             PLANS.pop(plan_id, None)
-            return "Approval rejected: client now exists; prepare a new action."
+            return "Approval rejected: client name now exists; prepare a new action."
         if action == "revoke_client" and current.get(name) != "valid":
             PLANS.pop(plan_id, None)
             return "Approval rejected: client is no longer valid; prepare a new action."
@@ -249,7 +249,7 @@ def openvpn_approve_action(plan_id: str, approval_phrase: str) -> str:
         if not units or not set(units).issubset(approved_units):
             PLANS.pop(plan_id, None)
             return "Approval rejected: OpenVPN service units changed since proposal."
-        argv = ["sudo", "-n", ACTION_WRAPPER, "restart"]
+        argv = ["sudo", "-n", ACTION_WRAPPER, "restart", ",".join(units)]
     else:
         return "Approval rejected: unsupported action."
     PLANS.pop(plan_id, None)
