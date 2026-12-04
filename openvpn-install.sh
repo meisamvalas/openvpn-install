@@ -1109,7 +1109,7 @@ expected_hash=$(awk -F '\t' -v cn="$cn" '$1 == cn { print $3; exit }' "$db")
 [ "$username" = "$expected_user" ] || exit 1
 salt=$(printf '%s' "$expected_hash" | cut -d '$' -f 3)
 [ -n "$salt" ] || exit 1
-actual_hash=$(printf '%s' "$password" | openssl passwd -6 -salt "$salt") || exit 1
+actual_hash=$(printf '%s' "$password" | openssl passwd -6 -salt "$salt" -stdin) || exit 1
 [ "$actual_hash" = "$expected_hash" ]
 AUTH_EOF
 
@@ -1299,7 +1299,7 @@ manage_client_authentication() {
 
 	ensure_client_control_scripts || { unset password confirm; return 1; }
 	salt=$(openssl rand -hex 8) || { unset password confirm; return 1; }
-	hash=$(printf '%s' "$password" | openssl passwd -6 -salt "$salt") || { unset password confirm; return 1; }
+	hash=$(printf '%s' "$password" | openssl passwd -6 -salt "$salt" -stdin) || { unset password confirm; return 1; }
 	unset password confirm
 	tmp=$(mktemp "$db.XXXXXX") || return 1
 	awk -F '\t' -v cn="$client" '$1 != cn' "$db" > "$tmp"
