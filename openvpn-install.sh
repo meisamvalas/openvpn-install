@@ -160,177 +160,36 @@ set_client_name() {
 parse_args() {
 	while [ "$#" -gt 0 ]; do
 		case "$1" in
-			--addclient|--exportclient|--revokeclient|--listenaddr|--serveraddr|--proto|--port|--clientname|--dns1|--dns2)
-				if [ "$#" -lt 2 ] || [ -z "$2" ] || [[ "$2" == -* ]]; then
-					show_usage "Option '$1' requires a value."
-				fi
-				;;
-		esac
-		case $1 in
-			--auto)
-				auto=1
-				shift
-				;;
-			--addclient)
-				add_client=1
-				unsanitized_client="$2"
-				shift
-				shift
-				;;
-			--exportclient)
-				export_client=1
-				unsanitized_client="$2"
-				shift
-				shift
-				;;
-			--listclients)
-				list_clients=1
-				shift
-				;;
-			--revokeclient)
-				revoke_client=1
-				unsanitized_client="$2"
-				shift
-				shift
-				;;
-			--uninstall)
-				remove_ovpn=1
-				shift
-				;;
-			--listenaddr)
-				listen_addr="$2"
-				shift
-				shift
-				;;
-			--serveraddr)
-				server_addr="$2"
-				shift
-				shift
-				;;
-			--proto)
-				server_proto="$2"
-				shift
-				shift
-				;;
-			--port)
-				server_port="$2"
-				shift
-				shift
-				;;
-			--clientname)
-				first_client_name="$2"
-				shift
-				shift
-				;;
-			--dns1)
-				dns1="$2"
-				shift
-				shift
-				;;
-			--dns2)
-				dns2="$2"
-				shift
-				shift
-				;;
-			-y|--yes)
-				assume_yes=1
-				shift
-				;;
-			-h|--help)
-				show_usage
-				;;
-			*)
-				show_usage "Unknown parameter: $1"
-				;;
+			--addclient|--exportclient|--revokeclient)
+				if [ "$#" -lt 2 ] || [ -z "$2" ] || [[ "$2" == -* ]]; then show_usage "Option '$1' requires a client name."; fi
+				case "$1" in --addclient) add_client=1 ;; --exportclient) export_client=1 ;; --revokeclient) revoke_client=1 ;; esac
+				unsanitized_client="$2"; shift 2 ;;
+			--listclients) list_clients=1; shift ;;
+			--uninstall) remove_ovpn=1; shift ;;
+			-h|--help) show_usage ;;
+			*) show_usage "Unknown parameter: $1" ;;
 		esac
 	done
 }
 
 check_args() {
-	if [ "$auto" != 0 ] && [ -e "$OVPN_CONF" ]; then
-		show_usage "Invalid parameter '--auto'. OpenVPN is already set up on this server."
-	fi
-	if [ "$((add_client + export_client + list_clients + revoke_client))" -gt 1 ]; then
-		show_usage "Invalid parameters. Specify only one of '--addclient', '--exportclient', '--listclients' or '--revokeclient'."
-	fi
-	if [ "$remove_ovpn" = 1 ]; then
-		if [ "$((add_client + export_client + list_clients + revoke_client + auto))" -gt 0 ]; then
-			show_usage "Invalid parameters. '--uninstall' cannot be specified with other parameters."
-		fi
-	fi
+	if [ "$((add_client + export_client + list_clients + revoke_client))" -gt 1 ]; then show_usage "Specify only one client-management action."; fi
+	if [ "$remove_ovpn" = 1 ] && [ "$((add_client + export_client + list_clients + revoke_client))" -gt 0 ]; then show_usage "'--uninstall' cannot be combined with another action."; fi
 	if [ ! -e "$OVPN_CONF" ]; then
-		st_text="You must first set up OpenVPN before"
-		[ "$add_client" = 1 ] && exiterr "$st_text adding a client."
-		[ "$export_client" = 1 ] && exiterr "$st_text exporting a client."
-		[ "$list_clients" = 1 ] && exiterr "$st_text listing clients."
-		[ "$revoke_client" = 1 ] && exiterr "$st_text revoking a client."
-		[ "$remove_ovpn" = 1 ] && exiterr "Cannot remove OpenVPN because it has not been set up on this server."
-	fi
-	if [ "$((add_client + export_client + revoke_client))" = 1 ] && [ -n "$first_client_name" ]; then
-		show_usage "Invalid parameters. '--clientname' can only be specified when installing OpenVPN."
-	fi
-	if [ -n "$listen_addr" ] || [ -n "$server_addr" ] || [ -n "$server_proto" ] \
-		|| [ -n "$server_port" ] || [ -n "$first_client_name" ] || [ -n "$dns1" ]; then
-			if [ -e "$OVPN_CONF" ]; then
-				show_usage "Invalid parameters. OpenVPN is already set up on this server."
-			elif [ "$auto" = 0 ]; then
-				show_usage "Invalid parameters. You must specify '--auto' when using these parameters."
-			fi
+		[ "$add_client" = 0 ] || exiterr "Set up OpenVPN before adding a client."
+		[ "$export_client" = 0 ] || exiterr "Set up OpenVPN before exporting a client."
+		[ "$list_clients" = 0 ] || exiterr "Set up OpenVPN before listing clients."
+		[ "$revoke_client" = 0 ] || exiterr "Set up OpenVPN before revoking a client."
+		[ "$remove_ovpn" = 0 ] || exiterr "OpenVPN is not installed on this server."
 	fi
 	if [ "$add_client" = 1 ]; then
 		set_client_name
-		if [ -z "$client" ]; then
-			exiterr "Invalid client name. Use one word only, no special characters except '-' and '_'."
-		elif [ -e /etc/openvpn/server/easy-rsa/pki/issued/"$client".crt ]; then
-			exiterr "$client: invalid name. Client already exists."
-		fi
+		[ -n "$client" ] || exiterr "Invalid client name."
+		[ ! -e "/etc/openvpn/server/easy-rsa/pki/issued/$client.crt" ] || exiterr "$client already exists."
 	fi
 	if [ "$export_client" = 1 ] || [ "$revoke_client" = 1 ]; then
 		set_client_name
-		if [ -z "$client" ] || [ ! -e /etc/openvpn/server/easy-rsa/pki/issued/"$client".crt ]; then
-			exiterr "Invalid client name, or client does not exist."
-		fi
-	fi
-	if [ -n "$listen_addr" ] && ! check_ip "$listen_addr"; then
-		show_usage "Invalid listen address. Must be an IPv4 address."
-	fi
-	if [ -n "$listen_addr" ] && [ -z "$server_addr" ]; then
-		show_usage "You must also specify the server address if the listen address is specified."
-	fi
-	if [ -n "$server_addr" ] && { ! check_dns_name "$server_addr" && ! check_ip "$server_addr"; }; then
-		exiterr "Invalid server address. Must be a fully qualified domain name (FQDN) or an IPv4 address."
-	fi
-	if [ -n "$first_client_name" ]; then
-		unsanitized_client="$first_client_name"
-		set_client_name
-		if [ -z "$client" ]; then
-			exiterr "Invalid client name. Use one word only, no special characters except '-' and '_'."
-		fi
-	fi
-	if [ -n "$server_proto" ]; then
-		case "$server_proto" in
-			[tT][cC][pP]) server_proto=tcp ;;
-			[uU][dD][pP]) server_proto=udp ;;
-			[bB][oO][tT][hH]) server_proto=both ;;
-			*) exiterr "Invalid protocol. Must be TCP, UDP or BOTH." ;;
-		esac
-	fi
-	if [ -n "$server_port" ]; then
-		if [[ ! "$server_port" =~ ^[0-9]+$ || "$server_port" -lt 1 || "$server_port" -gt 65535 ]]; then
-			exiterr "Invalid port. Must be an integer between 1 and 65535."
-		fi
-	fi
-	if { [ -n "$dns1" ] && ! check_ip "$dns1"; } \
-		|| { [ -n "$dns2" ] && ! check_ip "$dns2"; }; then
-		exiterr "Invalid DNS server(s)."
-	fi
-	if [ -z "$dns1" ] && [ -n "$dns2" ]; then
-		show_usage "Invalid DNS server. --dns2 cannot be specified without --dns1."
-	fi
-	if [ -n "$dns1" ]; then
-		dns=7
-	else
-		dns=2
+		[ -n "$client" ] && [ -e "/etc/openvpn/server/easy-rsa/pki/issued/$client.crt" ] || exiterr "Invalid client name, or client does not exist."
 	fi
 }
 
@@ -344,51 +203,31 @@ check_nftables() {
 }
 
 install_wget() {
-	# Detect some Debian minimal setups where neither wget nor curl are installed
-	if ! hash wget 2>/dev/null && ! hash curl 2>/dev/null; then
-		if [ "$auto" = 0 ]; then
-			echo "Wget is required to use this installer."
-			read -n1 -r -p "Press any key to install Wget and continue..."
-		fi
-		export DEBIAN_FRONTEND=noninteractive
-		(
-			set -x
-			apt-get -yqq update || apt-get -yqq update
-			apt-get -yqq install wget ca-certificates >/dev/null
-		) || exiterr2
-	fi
+	if hash wget 2>/dev/null || hash curl 2>/dev/null; then return 0; fi
+	echo
+	echo "Neither wget nor curl is installed; one is required to download EasyRSA."
+	read -rp "Install wget and ca-certificates now? [y/N]: " response
+	case "$response" in [yY]|[yY][eE][sS]) ;; *) abort_and_exit ;; esac
+	case "$os" in
+		ubuntu|debian) export DEBIAN_FRONTEND=noninteractive; apt-get update && apt-get install -y wget ca-certificates || exiterr2 ;;
+		openSUSE) zypper --non-interactive install wget ca-certificates || exiterr4 ;;
+		fedora|amzn) dnf install -y wget ca-certificates || exiterr5 ;;
+		*) yum -y install wget ca-certificates || exiterr3 ;;
+	esac
 }
 
 install_iproute() {
-	if ! hash ip 2>/dev/null; then
-		if [ "$auto" = 0 ]; then
-			echo "iproute is required to use this installer."
-			read -n1 -r -p "Press any key to install iproute and continue..."
-		fi
-		if [ "$os" = "debian" ] || [ "$os" = "ubuntu" ]; then
-			export DEBIAN_FRONTEND=noninteractive
-			(
-				set -x
-				apt-get -yqq update || apt-get -yqq update
-				apt-get -yqq install iproute2 >/dev/null
-			) || exiterr2
-		elif [ "$os" = "openSUSE" ]; then
-			(
-				set -x
-				zypper install iproute2 >/dev/null
-			) || exiterr4
-		elif [ "$os" = "amzn" ] || [ "$os" = "fedora" ]; then
-			(
-				set -x
-				dnf install -y iproute >/dev/null
-			) || exiterr5
-		else
-			(
-				set -x
-				yum -y -q install iproute >/dev/null
-			) || exiterr3
-		fi
-	fi
+	if hash ip 2>/dev/null; then return 0; fi
+	echo
+	echo "The iproute utility is required to detect addresses and configure networking."
+	read -rp "Install the required iproute package now? [y/N]: " response
+	case "$response" in [yY]|[yY][eE][sS]) ;; *) abort_and_exit ;; esac
+	case "$os" in
+		ubuntu|debian) export DEBIAN_FRONTEND=noninteractive; apt-get update && apt-get install -y iproute2 || exiterr2 ;;
+		openSUSE) zypper --non-interactive install iproute2 || exiterr4 ;;
+		fedora|amzn) dnf install -y iproute || exiterr5 ;;
+		*) yum -y install iproute || exiterr3 ;;
+	esac
 }
 
 show_header() {
@@ -420,41 +259,27 @@ EOF
 }
 
 show_usage() {
-	if [ -n "$1" ]; then
-		echo "Error: $1" >&2
-	fi
+	if [ -n "$1" ]; then echo "Error: $1" >&2; fi
 	show_header
 	show_header3
 cat 1>&2 <<EOF
 
 Usage: bash $0 [options]
 
-Options:
+Client management options:
+  --addclient NAME       add a new client
+  --exportclient NAME    export an existing client's configuration
+  --listclients          list existing clients
+  --revokeclient NAME    revoke a client (confirmation required)
+  --uninstall            remove OpenVPN (confirmation required)
+  -h, --help             show this help message
 
-  --addclient [client name]      add a new client
-  --exportclient [client name]   export configuration for an existing client
-  --listclients                  list the names of existing clients
-  --revokeclient [client name]   revoke an existing client
-  --uninstall                    remove OpenVPN and delete all configuration
-  -y, --yes                      assume "yes" as answer to prompts when revoking a client or removing OpenVPN
-  -h, --help                     show this help message and exit
-
-Install options (optional):
-
-  --auto                         auto install OpenVPN using default or custom options
-  --listenaddr [IPv4 address]    IPv4 address that OpenVPN should listen on for requests
-  --serveraddr [DNS name or IP]  server address, must be a fully qualified domain name (FQDN) or an IPv4 address
-  --proto [TCP, UDP or BOTH]     protocol for OpenVPN (default: UDP)
-  --port [number]                port for OpenVPN (1-65535, default: 1194)
-  --clientname [client name]     name for the first OpenVPN client (default: client)
-  --dns1 [DNS server IP]         primary DNS server for clients (default: Google Public DNS)
-  --dns2 [DNS server IP]         secondary DNS server for clients
-
-To customize options, you may also run this script without arguments.
+Installation:
+  Run without arguments. Installation is always interactive: select the server
+  address, protocol, port, DNS and first client name, review the summary, then
+  explicitly confirm before system changes begin.
 EOF
-	if [ -n "$1" ]; then
-		exit 1
-	fi
+	if [ -n "$1" ]; then exit 1; fi
 	exit 0
 }
 
@@ -610,35 +435,24 @@ check_nat_ip() {
 }
 
 show_config() {
-	if [ "$auto" != 0 ]; then
-		echo
-		if [ -n "$listen_addr" ]; then
-			echo "Listen address: $listen_addr"
-		fi
-		if [ -n "$server_addr" ]; then
-			echo "Server address: $server_addr"
-		else
-			printf '%s' "Server IP: "
-			[ -n "$public_ip" ] && printf '%s\n' "$public_ip" || printf '%s\n' "$ip"
-		fi
-		case "$server_proto" in
-			tcp) proto_text=TCP ;;
-			both) proto_text="UDP + TCP" ;;
-			*) proto_text=UDP ;;
-		esac
-		[ -n "$server_port" ] && port_text="$server_port" || port_text=1194
-		[ -n "$first_client_name" ] && client_text="$client" || client_text=client
-		if [ -n "$dns1" ] && [ -n "$dns2" ]; then
-			dns_text="$dns1, $dns2"
-		elif [ -n "$dns1" ]; then
-			dns_text="$dns1"
-		else
-			dns_text="Google Public DNS"
-		fi
-		echo "Port: $proto_text/$port_text"
-		echo "Client name: $client_text"
-		echo "Client DNS: $dns_text"
-	fi
+	local display_address="$ip"
+	[ -z "$public_ip" ] || display_address="$public_ip"
+	echo
+	echo "Review installation settings:"
+	echo "  Server address : $display_address"
+	echo "  Protocol       : $protocol"
+	echo "  Port           : $port"
+	case "$dns" in
+		1) echo "  Client DNS     : Current system resolvers" ;;
+		2) echo "  Client DNS     : Google Public DNS (8.8.8.8, 8.8.4.4)" ;;
+		3) echo "  Client DNS     : Cloudflare DNS (1.1.1.1, 1.0.0.1)" ;;
+		4) echo "  Client DNS     : OpenDNS" ;;
+		5) echo "  Client DNS     : Quad9" ;;
+		6) echo "  Client DNS     : AdGuard DNS" ;;
+		7) echo "  Client DNS     : $dns1, $dns2" ;;
+	esac
+	echo "  First client   : $client"
+	if [ "$protocol" = "both" ]; then echo "  Tunnel networks: UDP 10.8.0.0/24, TCP 10.9.0.0/24"; else echo "  Tunnel network : 10.8.0.0/24"; fi
 }
 
 detect_ipv6() {
@@ -771,18 +585,13 @@ abort_and_exit() {
 }
 
 confirm_setup() {
-	if [ "$auto" = 0 ]; then
-		printf "Do you want to continue? [Y/n] "
-		read -r response
-		case $response in
-			[yY][eE][sS]|[yY]|'')
-				:
-				;;
-			*)
-				abort_and_exit
-				;;
-		esac
-	fi
+	echo
+	echo "The installer is ready to make system changes:"
+	echo "  - Install OpenVPN and required packages"
+	echo "  - Create the server CA, certificates, and first client profile"
+	echo "  - Configure OpenVPN services, firewall, and IP forwarding"
+	read -rp "Continue with installation? [y/N]: " response
+	case "$response" in [yY]|[yY][eE][sS]) ;; *) abort_and_exit ;; esac
 }
 
 show_start_setup() {
@@ -1894,14 +1703,12 @@ if [[ ! -e "$OVPN_CONF" ]]; then
 			check_nat_ip
 		fi
 	fi
-	show_config
 	detect_ipv6
 	select_protocol
 	select_port
-	if [ "$auto" = 0 ]; then
-		select_dns
-	fi
+	select_dns
 	enter_first_client_name
+	show_config
 	show_setup_ready
 	check_firewall
 	confirm_setup
@@ -1920,9 +1727,6 @@ if [[ ! -e "$OVPN_CONF" ]]; then
 	create_client_common
 	start_openvpn_service
 	new_client
-	if [ "$auto" != 0 ] && check_dns_name "$server_addr"; then
-		show_dns_name_note "$server_addr"
-	fi
 	finish_setup
 else
 	show_header
