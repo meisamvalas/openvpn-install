@@ -1532,11 +1532,11 @@ manage_client_authentication() {
 	if awk -F '\t' -v user="$username" -v cn="$client" '$1 != cn && $2 == user { found=1 } END { exit !found }' "$db"; then
 		rm -f "$backup"; echo "That username is already assigned to another client."; return 1
 	fi
-	read -rsp "Password (minimum 12 characters; b to cancel): " password; echo
+	read -rsp "Password (minimum ${password_min_length:-12} characters; b to cancel): " password; echo
 	[[ "$password" =~ ^[bB]$ ]] && { unset password; rm -f "$backup"; echo "Cancelled. No changes were made."; return 0; }
-	until [ "${#password}" -ge 12 ]; do
-		echo "Use at least 12 characters."
-		read -rsp "Password (minimum 12 characters; b to cancel): " password; echo
+	until [ "${#password}" -ge "${password_min_length:-12}" ]; do
+		echo "Use at least ${password_min_length:-12} characters."
+		read -rsp "Password (minimum ${password_min_length:-12} characters; b to cancel): " password; echo
 		[[ "$password" =~ ^[bB]$ ]] && { unset password; rm -f "$backup"; echo "Cancelled. No changes were made."; return 0; }
 	done
 	read -rsp "Confirm password: " confirm; echo
@@ -2045,47 +2045,67 @@ show_server_configuration() {
 
 manage_auth_lockout_policy() {
 	ensure_client_control_scripts || return 1
-	local attempts seconds minutes tmp backup
-	attempts=5; seconds=900
+	local attempts seconds minutes min_length tmp_policy tmp_length backup_policy backup_length old_attempts old_seconds old_min_length
+	attempts=5; seconds=900; min_length=12
 	if [ -r /etc/openvpn/server/auth-lockout-policy ]; then read -r attempts seconds < /etc/openvpn/server/auth-lockout-policy || true; fi
-	[[ "$attempts" =~ ^[1-9][0-9]*$ ]] || attempts=5
-	[[ "$seconds" =~ ^[1-9][0-9]*$ ]] || seconds=900
+	if [ -r /etc/openvpn/server/auth-password-min-length ]; then read -r min_length < /etc/openvpn/server/auth-password-min-length || true; fi
+	[[ "$attempts" =~ ^[1-9][0-9]*$ && "$attempts" -le 20 ]] || attempts=5
+	[[ "$seconds" =~ ^[1-9][0-9]*$ && "$seconds" -le 86400 ]] || seconds=900
+	[[ "$min_length" =~ ^[0-9]+$ && "$min_length" -ge 12 && "$min_length" -le 64 ]] || min_length=12
 	minutes=$(( (seconds + 59) / 60 ))
-	backup=$(mktemp) || return 1
-	cp -p /etc/openvpn/server/auth-lockout-policy "$backup" || { rm -f "$backup"; return 1; }
+	old_attempts="$attempts"; old_seconds="$seconds"; old_min_length="$min_length"
+	backup_policy=$(mktemp) || return 1
+	backup_length=$(mktemp) || { rm -f "$backup_policy"; return 1; }
+	cp -p /etc/openvpn/server/auth-lockout-policy "$backup_policy" || { rm -f "$backup_policy" "$backup_length"; return 1; }
+	cp -p /etc/openvpn/server/auth-password-min-length "$backup_length" || { rm -f "$backup_policy" "$backup_length"; return 1; }
 	echo
-	echo "Authentication lockout policy (applies per client certificate)."
-	echo "Current policy: $attempts failed attempts, then $minutes minute(s) locked."
+	echo "Authentication security policy."
+	echo "Current policy: minimum password $min_length characters; $attempts failed attempts; $minutes-minute lockout."
+	read -rp "Minimum password length [${min_length}] (12-64, b to cancel): " new_min_length
+	[[ "$new_min_length" =~ ^[bB]$ ]] && { rm -f "$backup_policy" "$backup_length"; echo "Cancelled."; return 0; }
+	[ -n "$new_min_length" ] || new_min_length="$min_length"
+	until [[ "$new_min_length" =~ ^[0-9]+$ && "$new_min_length" -ge 12 && "$new_min_length" -le 64 ]]; do
+		echo "Enter a number from 12 to 64."
+		read -rp "Minimum password length [${min_length}]: " new_min_length
+		[[ "$new_min_length" =~ ^[bB]$ ]] && { rm -f "$backup_policy" "$backup_length"; echo "Cancelled."; return 0; }
+		[ -n "$new_min_length" ] || new_min_length="$min_length"
+	done
 	read -rp "Maximum failed attempts [${attempts}] (1-20, b to cancel): " new_attempts
-	[[ "$new_attempts" =~ ^[bB]$ ]] && { rm -f "$backup"; echo "Cancelled."; return 0; }
+	[[ "$new_attempts" =~ ^[bB]$ ]] && { rm -f "$backup_policy" "$backup_length"; echo "Cancelled."; return 0; }
 	[ -n "$new_attempts" ] || new_attempts="$attempts"
 	until [[ "$new_attempts" =~ ^[0-9]+$ && "$new_attempts" -ge 1 && "$new_attempts" -le 20 ]]; do
 		echo "Enter a number from 1 to 20."
 		read -rp "Maximum failed attempts [${attempts}]: " new_attempts
-		[[ "$new_attempts" =~ ^[bB]$ ]] && { rm -f "$backup"; echo "Cancelled."; return 0; }
+		[[ "$new_attempts" =~ ^[bB]$ ]] && { rm -f "$backup_policy" "$backup_length"; echo "Cancelled."; return 0; }
 		[ -n "$new_attempts" ] || new_attempts="$attempts"
 	done
 	read -rp "Lockout duration in minutes [${minutes}] (1-1440, b to cancel): " new_minutes
-	[[ "$new_minutes" =~ ^[bB]$ ]] && { rm -f "$backup"; echo "Cancelled."; return 0; }
+	[[ "$new_minutes" =~ ^[bB]$ ]] && { rm -f "$backup_policy" "$backup_length"; echo "Cancelled."; return 0; }
 	[ -n "$new_minutes" ] || new_minutes="$minutes"
 	until [[ "$new_minutes" =~ ^[0-9]+$ && "$new_minutes" -ge 1 && "$new_minutes" -le 1440 ]]; do
 		echo "Enter a number from 1 to 1440."
 		read -rp "Lockout duration in minutes [${minutes}]: " new_minutes
-		[[ "$new_minutes" =~ ^[bB]$ ]] && { rm -f "$backup"; echo "Cancelled."; return 0; }
+		[[ "$new_minutes" =~ ^[bB]$ ]] && { rm -f "$backup_policy" "$backup_length"; echo "Cancelled."; return 0; }
 		[ -n "$new_minutes" ] || new_minutes="$minutes"
 	done
-	tmp=$(mktemp /etc/openvpn/server/auth-lockout-policy.XXXXXX) || { rm -f "$backup"; return 1; }
-	printf '%s %s\n' "$new_attempts" "$((new_minutes * 60))" > "$tmp"
-	chown root:"$group_name" "$tmp"; chmod 640 "$tmp"
-	mv -f "$tmp" /etc/openvpn/server/auth-lockout-policy || { rm -f "$tmp" "$backup"; return 1; }
+	tmp_policy=$(mktemp /etc/openvpn/server/auth-lockout-policy.XXXXXX) || { rm -f "$backup_policy" "$backup_length"; return 1; }
+	tmp_length=$(mktemp /etc/openvpn/server/auth-password-min-length.XXXXXX) || { rm -f "$tmp_policy" "$backup_policy" "$backup_length"; return 1; }
+	printf '%s %s\n' "$new_attempts" "$((new_minutes * 60))" > "$tmp_policy"
+	printf '%s\n' "$new_min_length" > "$tmp_length"
+	chown root:"$group_name" "$tmp_policy" "$tmp_length"; chmod 640 "$tmp_policy" "$tmp_length"
+	mv -f "$tmp_policy" /etc/openvpn/server/auth-lockout-policy || { rm -f "$tmp_policy" "$tmp_length" "$backup_policy" "$backup_length"; return 1; }
+	mv -f "$tmp_length" /etc/openvpn/server/auth-password-min-length || { rm -f "$tmp_length" "$backup_policy" "$backup_length"; return 1; }
+	auth_attempt_limit="$new_attempts"; auth_lockout_seconds=$((new_minutes * 60)); password_min_length="$new_min_length"
 	if restart_openvpn_service; then
-		rm -f "$backup"
-		echo "Authentication lockout policy updated. It affects new authentication attempts."
+		rm -f "$backup_policy" "$backup_length"
+		echo "Authentication policy updated. New password minimum applies to future credential changes."
 	else
-		cp -p "$backup" /etc/openvpn/server/auth-lockout-policy
+		cp -p "$backup_policy" /etc/openvpn/server/auth-lockout-policy
+		cp -p "$backup_length" /etc/openvpn/server/auth-password-min-length
+		auth_attempt_limit="$old_attempts"; auth_lockout_seconds="$old_seconds"; password_min_length="$old_min_length"
 		restart_openvpn_service || true
-		rm -f "$backup"
-		echo "Could not restart OpenVPN; the previous lockout policy was restored."
+		rm -f "$backup_policy" "$backup_length"
+		echo "Could not restart OpenVPN; the previous authentication policy was restored."
 		return 1
 	fi
 }
