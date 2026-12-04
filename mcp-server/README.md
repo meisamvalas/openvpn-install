@@ -8,6 +8,8 @@ An optional MCP control plane installed **on the same VPS as OpenVPN**. GitHub i
 - Approval-gated actions: add/revoke clients, restart OpenVPN, change the listening port, switch full/split routing, set client DNS, and set per-client simultaneous connection limits.
 - No arbitrary shell command execution. Privileged operations go through the root-owned `openvpn-mcp-action` allowlist wrapper.
 - Client private keys, `.ovpn` profiles, passwords, Easy-RSA private material, and credential databases are never returned by MCP tools.
+- Client inventory is read through a fixed, root-owned allowlisted helper that parses the Easy-RSA index and returns only certificate name, status, and expiry; the MCP account is not granted direct access to PKI files.
+- Diagnostics can include public client IPs, interface addresses, routes, listening ports, and recent service logs. Treat its output as operationally sensitive and redact it before sharing publicly.
 - Remote connectivity uses the standard **MCP Streamable HTTP** transport over HTTPS with a per-installation Bearer token. The endpoint is served directly by the VPS; no vendor-specific tunnel or domain name is required.
 
 ## Install on the OpenVPN VPS
