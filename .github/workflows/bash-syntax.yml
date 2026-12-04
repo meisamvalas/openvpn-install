@@ -118,13 +118,17 @@ jobs:
               "mask_to_prefix",
               "cidr_overlaps_local_network",
               "port_is_available",
+              "ensure_dual_client_templates",
           ]
           functions = []
           for name in names:
               match = re.search(rf"(?ms)^{name}\(\) \{{.*?^\}}", source)
               if not match:
                   raise SystemExit(f"Could not extract {name}()")
-              functions.append(match.group())
+              function_body = match.group()
+              if name == "ensure_dual_client_templates":
+                  function_body = function_body.replace('local base="/etc/openvpn/server"', 'local base="$TEST_SERVER_DIR"')
+              functions.append(function_body)
 
           harness = r'''
           ip() {
@@ -171,8 +175,25 @@ jobs:
           SS_UDP='UNCONN 0 0 0.0.0.0:5353 0.0.0.0:*'
           SS_TCP='LISTEN 0 128 0.0.0.0:1194 0.0.0.0:*'
           ! port_is_available
+          mkdir -p "$TEST_SERVER_DIR"
+          touch "$TEST_SERVER_DIR/server-tcp.conf"
+          printf '%s\n' 'client' 'proto udp' 'remote vpn.example.net 1194' > "$TEST_SERVER_DIR/client-common-udp.txt"
+          ensure_dual_client_templates
+          grep -qx 'proto udp' "$TEST_SERVER_DIR/client-common-udp.txt"
+          grep -qx 'proto tcp-client' "$TEST_SERVER_DIR/client-common-tcp.txt"
+          grep -qx 'remote vpn.example.net 1194' "$TEST_SERVER_DIR/client-common-tcp.txt"
+          rm -f "$TEST_SERVER_DIR/client-common-udp.txt"
+          ensure_dual_client_templates
+          grep -qx 'proto udp' "$TEST_SERVER_DIR/client-common-udp.txt"
+          rm -f "$TEST_SERVER_DIR/client-common-udp.txt" "$TEST_SERVER_DIR/client-common-tcp.txt"
+          printf '%s\n' 'client' 'remote legacy.example.net 443' > "$TEST_SERVER_DIR/client-common.txt"
+          ensure_dual_client_templates
+          grep -qx 'remote legacy.example.net 443' "$TEST_SERVER_DIR/client-common-udp.txt"
+          grep -qx 'remote legacy.example.net 443' "$TEST_SERVER_DIR/client-common-tcp.txt"
           '''
-          script = "\n".join(functions) + "\n" + harness
-          subprocess.run(["bash", "-e", "-c", script], check=True)
-          print("CIDR and overlap helper tests passed.")
+          import tempfile
+          with tempfile.TemporaryDirectory() as test_dir:
+              script = "\n".join(functions) + "\nTEST_SERVER_DIR=" + repr(test_dir) + "\n" + harness
+              subprocess.run(["bash", "-e", "-c", script], check=True)
+          print("CIDR, port and dual-profile helper tests passed.")
           PY
