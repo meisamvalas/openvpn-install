@@ -1463,7 +1463,7 @@ DISCONNECT_EOF
 }
 
 change_openvpn_port() {
-	local old_port old_protocol new_port remote_host conf_backup common_backup tcp_backup udp_common_backup tcp_common_backup
+	local old_port old_protocol new_port remote_host conf_backup common_backup tcp_backup udp_common_backup tcp_common_backup requested_port="${1:-}"
 	old_port=$(awk '$1 == "port" {print $2; exit}' "$OVPN_CONF")
 	old_protocol=$(awk '$1 == "proto" {print $2; exit}' "$OVPN_CONF")
 	[ "$old_protocol" != "tcp-server" ] || old_protocol=tcp
@@ -1480,8 +1480,8 @@ change_openvpn_port() {
 	}
 	echo
 	echo "Current OpenVPN port: $old_port/$old_protocol"
-	if [ -n "$1" ]; then
-		new_port="$1"
+	if [ -n "$requested_port" ]; then
+		new_port="$requested_port"
 		[[ "$new_port" =~ ^[0-9]+$ && "$new_port" -ge 1 && "$new_port" -le 65535 ]] || { echo "Invalid port; enter a number from 1 to 65535."; return 1; }
 	else
 		read -rp "New port (1-65535, or b to cancel): " new_port
