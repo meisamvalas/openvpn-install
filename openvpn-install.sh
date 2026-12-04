@@ -479,6 +479,7 @@ load_installed_settings() {
 	fi
 	port=$(awk '$1 == "port" {print $2; exit}' "$OVPN_CONF")
 	protocol=$(awk '$1 == "proto" {print $2; exit}' "$OVPN_CONF")
+	[ "$protocol" != "tcp-server" ] || protocol=tcp
 	[ ! -f /etc/openvpn/server/server-tcp.conf ] || protocol=both
 	ip=$(awk '$1 == "local" {print $2; exit}' "$OVPN_CONF")
 	if grep -q '^server-ipv6 ' "$OVPN_CONF"; then ip6=enabled; else ip6=""; fi
@@ -1011,6 +1012,7 @@ remove_firewall_rules() {
 	local port protocol tcp_subnet="${tcp_cidr}"
 	port=$(awk '$1 == "port" {print $2; exit}' "$OVPN_CONF")
 	protocol=$(awk '$1 == "proto" {print $2; exit}' "$OVPN_CONF")
+	[ "$protocol" != "tcp-server" ] || protocol=tcp
 	[ ! -f /etc/openvpn/server/server-tcp.conf ] || protocol=both
 	if systemctl is-active --quiet firewalld.service; then
 		if [ "$protocol" = "both" ]; then
@@ -1267,6 +1269,7 @@ change_openvpn_port() {
 	local old_port old_protocol new_port remote_host conf_backup common_backup tcp_backup udp_common_backup tcp_common_backup
 	old_port=$(awk '$1 == "port" {print $2; exit}' "$OVPN_CONF")
 	old_protocol=$(awk '$1 == "proto" {print $2; exit}' "$OVPN_CONF")
+	[ "$old_protocol" != "tcp-server" ] || old_protocol=tcp
 	[ ! -f /etc/openvpn/server/server-tcp.conf ] || old_protocol=both
 	if [ "$old_protocol" = "both" ]; then
 		ensure_dual_client_templates || return 1
@@ -1477,6 +1480,7 @@ create_server_config() {
 	# In dual mode the primary instance uses UDP and a second instance serves TCP.
 	local primary_protocol="$protocol"
 	[ "$primary_protocol" = "both" ] && primary_protocol=udp
+	[ "$primary_protocol" != "tcp" ] || primary_protocol=tcp-server
 	# Generate server.conf
 	echo "local $ip
 port $port
@@ -1730,9 +1734,11 @@ tls-version-min 1.2
 verb 3
 EOF
 	else
+		local client_protocol="$protocol"
+		[ "$client_protocol" != "tcp" ] || client_protocol=tcp-client
 		echo "client
 dev tun
-proto $protocol
+proto $client_protocol
 remote $ip $port
 resolv-retry infinite
 nobind
