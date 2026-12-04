@@ -1632,12 +1632,11 @@ restart_openvpn_service() {
 }
 
 create_server_config() {
-	# In dual mode the primary instance uses UDP and a second instance serves TCP.
 	local primary_protocol="$protocol"
 	[ "$primary_protocol" = "both" ] && primary_protocol=udp
 	[ "$primary_protocol" != "tcp" ] || primary_protocol=tcp-server
-	# Generate server.conf
-	echo "local $ip
+	cat > "$OVPN_CONF" <<EOF || exiterr "Could not write primary OpenVPN configuration."
+local $ip
 port $port
 proto $primary_protocol
 dev tun
@@ -1648,21 +1647,22 @@ dh dh.pem
 auth SHA256
 tls-crypt tc.key
 topology subnet
-server ${vpn_network} ${vpn_netmask}" > "$OVPN_CONF"
-	# IPv6
+server ${vpn_network} ${vpn_netmask}
+EOF
 	if [[ -z "$ip6" ]]; then
-		echo 'push "block-ipv6"' >> "$OVPN_CONF"
-		echo 'push "ifconfig-ipv6 fddd:1194:1194:1194::2/64 fddd:1194:1194:1194::1"' >> "$OVPN_CONF"
+		echo 'push "block-ipv6"' >> "$OVPN_CONF" || exiterr "Could not write IPv6 client policy."
+		echo 'push "ifconfig-ipv6 fddd:1194:1194:1194::2/64 fddd:1194:1194:1194::1"' >> "$OVPN_CONF" || exiterr "Could not write IPv6 tunnel settings."
 	else
-		echo 'server-ipv6 fddd:1194:1194:1194::/64' >> "$OVPN_CONF"
+		echo 'server-ipv6 fddd:1194:1194:1194::/64' >> "$OVPN_CONF" || exiterr "Could not write IPv6 server network."
 	fi
 	if [ "$routing_mode" != "split" ]; then
-		echo 'push "redirect-gateway def1 ipv6 bypass-dhcp"' >> "$OVPN_CONF"
+		echo 'push "redirect-gateway def1 ipv6 bypass-dhcp"' >> "$OVPN_CONF" || exiterr "Could not write full-tunnel routing policy."
 	fi
-	echo 'ifconfig-pool-persist ipp.txt' >> "$OVPN_CONF"
-	create_dns_config
-	echo 'push "block-outside-dns"' >> "$OVPN_CONF"
-	echo "keepalive 10 120
+	echo 'ifconfig-pool-persist ipp.txt' >> "$OVPN_CONF" || exiterr "Could not configure client address persistence."
+	create_dns_config || exiterr "Could not write client DNS settings."
+	echo 'push "block-outside-dns"' >> "$OVPN_CONF" || exiterr "Could not write DNS leak protection policy."
+	cat >> "$OVPN_CONF" <<EOF || exiterr "Could not write OpenVPN security settings."
+keepalive 10 120
 cipher AES-256-GCM
 tls-version-min 1.2
 user nobody
@@ -1670,9 +1670,10 @@ group $group_name
 persist-key
 persist-tun
 verb 3
-crl-verify crl.pem" >> "$OVPN_CONF"
-	if [[ "$primary_protocol" = "udp" ]]; then
-		echo "explicit-exit-notify" >> "$OVPN_CONF"
+crl-verify crl.pem
+EOF
+	if [ "$primary_protocol" = "udp" ]; then
+		echo "explicit-exit-notify" >> "$OVPN_CONF" || exiterr "Could not configure UDP exit notification."
 	fi
 	ensure_client_control_scripts || exiterr "Could not install OpenVPN client control hooks."
 	if [ "$protocol" = "both" ]; then
@@ -1686,10 +1687,9 @@ crl-verify crl.pem" >> "$OVPN_CONF"
 			-e '/^push "ifconfig-ipv6 /d' \
 			-e '/^server-ipv6 /d' \
 			/etc/openvpn/server/server-tcp.conf || exiterr "Could not configure TCP server instance."
-		[ -z "$ip6" ] || echo 'push "block-ipv6"' >> /etc/openvpn/server/server-tcp.conf
+		[ -z "$ip6" ] || echo 'push "block-ipv6"' >> /etc/openvpn/server/server-tcp.conf || exiterr "Could not configure TCP IPv6 policy."
 	fi
 }
-
 get_export_dir() {
 	export_to_home_dir=0
 	export_dir=~/
