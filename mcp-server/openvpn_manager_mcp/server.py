@@ -1,7 +1,6 @@
-"""Local, approval-gated MCP control plane for OpenVPN Personal Manager.
+"""Approval-gated MCP control plane for OpenVPN, hosted on the same VPS.
 
-The service runs on the same VPS as OpenVPN. OpenAI Secure MCP Tunnel
-launches this server over stdio; no public listener or reverse proxy is opened.
+Supports local stdio and a separately authenticated HTTPS Streamable HTTP entry point.
 No arbitrary shell command or caller-provided executable is accepted.
 """
 from __future__ import annotations
