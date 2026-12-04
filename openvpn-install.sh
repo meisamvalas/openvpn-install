@@ -452,9 +452,9 @@ show_config() {
 		7) echo "  Client DNS     : $dns1, $dns2" ;;
 	esac
 	echo "  First client   : $client"
-	echo "  Certificate    : \${cert_days:-3650} days"
+	echo "  Certificate    : ${cert_days:-3650} days"
 	if [ "$first_client_auth" = 1 ]; then echo "  Client auth    : Certificate + username/password"; else echo "  Client auth    : Certificate only"; fi
-	echo "  Routing mode   : \${routing_mode:-full} tunnel"
+	echo "  Routing mode   : ${routing_mode:-full} tunnel"
 	if [ "$protocol" = "both" ]; then echo "  Tunnel networks: UDP 10.8.0.0/24, TCP 10.9.0.0/24"; else echo "  Tunnel network : 10.8.0.0/24"; fi
 }
 
@@ -591,7 +591,7 @@ select_first_client_auth() {
 					read -rp "Username: " first_client_username
 				done
 				read -rsp "Password (minimum 12 characters): " first_client_password; echo
-				until [ "\${#first_client_password}" -ge 12 ]; do
+				until [ "${#first_client_password}" -ge 12 ]; do
 					echo "Use at least 12 characters."
 					read -rsp "Password: " first_client_password; echo
 				done
@@ -616,7 +616,7 @@ save_first_client_auth() {
 	hash=$(printf '%s' "$first_client_password" | openssl passwd -6 -salt "$salt" -stdin) || return 1
 	unset first_client_password
 	tmp=$(mktemp /etc/openvpn/server/client-auth.db.XXXXXX) || return 1
-	printf '%s\\t%s\\t%s\\n' "$client" "$first_client_username" "$hash" > "$tmp"
+	printf '%s\t%s\t%s\n' "$client" "$first_client_username" "$hash" > "$tmp"
 	chown root:"$group_name" "$tmp"; chmod 640 "$tmp"
 	mv -f "$tmp" /etc/openvpn/server/client-auth.db
 	unset first_client_username
@@ -1639,7 +1639,7 @@ build_client_config() {
 	cd /etc/openvpn/server/easy-rsa/ || exit 1
 	(
 		set -x
-		./easyrsa --batch --days="\${cert_days:-3650}" build-client-full "$client" nopass >/dev/null 2>&1
+		./easyrsa --batch --days="${cert_days:-3650}" build-client-full "$client" nopass >/dev/null 2>&1
 	)
 }
 
