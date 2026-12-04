@@ -1073,7 +1073,7 @@ ensure_client_control_scripts() {
 #!/bin/bash
 set -eu
 db="/etc/openvpn/server/client-auth.db"
-cn="\${common_name:-}"
+cn="${common_name:-}"
 [ -n "$cn" ] && [ -r "$db" ] && [ -r "$1" ] || exit 1
 username=$(sed -n '1p' "$1")
 password=$(sed -n '2p' "$1")
@@ -1091,9 +1091,9 @@ AUTH_EOF
 #!/bin/bash
 set -eu
 base="/etc/openvpn/server"
-cn="\${common_name:-}"
+cn="${common_name:-}"
 case "$cn" in ''|*[!A-Za-z0-9_-]*) exit 1 ;; esac
-session=$(printf '%s' "\${trusted_ip:-unknown}_\${trusted_port:-0}" | tr -c 'A-Za-z0-9_.-' '_')
+session=$(printf '%s' "${trusted_ip:-unknown}_${trusted_port:-0}" | tr -c 'A-Za-z0-9_.-' '_')
 state="$base/client-limit-state"
 limits="$base/client-limits"
 exec 9>"$state/lock"
@@ -1114,9 +1114,9 @@ CONNECT_EOF
 	cat > "$base/client-disconnect.sh" <<'DISCONNECT_EOF'
 #!/bin/bash
 set -eu
-cn="\${common_name:-}"
+cn="${common_name:-}"
 case "$cn" in ''|*[!A-Za-z0-9_-]*) exit 0 ;; esac
-session=$(printf '%s' "\${trusted_ip:-unknown}_\${trusted_port:-0}" | tr -c 'A-Za-z0-9_.-' '_')
+session=$(printf '%s' "${trusted_ip:-unknown}_${trusted_port:-0}" | tr -c 'A-Za-z0-9_.-' '_')
 state="/etc/openvpn/server/client-limit-state"
 exec 9>"$state/lock"
 flock -x 9
@@ -1755,12 +1755,12 @@ AUTH_EOF
 #!/bin/bash
 set -eu
 base="/etc/openvpn/server"
-cn="\${common_name:-}"
+cn="${common_name:-}"
 case "$cn" in ''|*[!A-Za-z0-9_-]*) exit 1 ;; esac
 if [ -r "$base/client-auth.db" ] && awk -F '\t' -v cn="$cn" '$1 == cn { found=1 } END { exit !found }' "$base/client-auth.db"; then
 	[ -n "\${username:-}" ] || exit 1
 fi
-session=$(printf '%s' "\${trusted_ip:-unknown}_\${trusted_port:-0}" | tr -c 'A-Za-z0-9_.-' '_')
+session=$(printf '%s' "${trusted_ip:-unknown}_${trusted_port:-0}" | tr -c 'A-Za-z0-9_.-' '_')
 state="$base/client-limit-state"
 limits="$base/client-limits"
 exec 9>"$state/lock"
@@ -1776,9 +1776,9 @@ CONNECT_EOF
 	cat > "$base/client-disconnect.sh" <<'DISCONNECT_EOF'
 #!/bin/bash
 set -eu
-cn="\${common_name:-}"
+cn="${common_name:-}"
 case "$cn" in ''|*[!A-Za-z0-9_-]*) exit 0 ;; esac
-session=$(printf '%s' "\${trusted_ip:-unknown}_\${trusted_port:-0}" | tr -c 'A-Za-z0-9_.-' '_')
+session=$(printf '%s' "${trusted_ip:-unknown}_${trusted_port:-0}" | tr -c 'A-Za-z0-9_.-' '_')
 state="/etc/openvpn/server/client-limit-state"
 exec 9>"$state/lock"
 flock -x 9
