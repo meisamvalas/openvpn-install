@@ -24,16 +24,16 @@ case "$ACTION" in
     [[ -f /etc/openvpn/server/server.conf ]] || { echo "OpenVPN is not installed." >&2; exit 3; }
     [[ -n "$ARG" ]] || { echo "Approved service unit list is required." >&2; exit 2; }
     IFS=',' read -r -a units <<< "$ARG"
-    (("\${#units[@]}" > 0)) || { echo "No service units supplied." >&2; exit 2; }
-    for unit in "\${units[@]}"; do
+    (("${#units[@]}" > 0)) || { echo "No service units supplied." >&2; exit 2; }
+    for unit in "${units[@]}"; do
       case "$unit" in
         openvpn-server@server.service|openvpn@server.service|openvpn-server@server-tcp.service|openvpn@server-tcp.service) ;;
         *) echo "Unsupported service unit." >&2; exit 2 ;;
       esac
       systemctl cat "$unit" >/dev/null 2>&1 || { echo "Approved service unit is unavailable: $unit" >&2; exit 4; }
     done
-    for unit in "\${units[@]}"; do systemctl restart "$unit"; done
-    printf 'Restarted: %s\\n' "\${units[*]}"
+    for unit in "${units[@]}"; do systemctl restart "$unit"; done
+    printf 'Restarted: %s\n' "${units[*]}"
     ;;
   *)
     echo "Unsupported action." >&2
