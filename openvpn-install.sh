@@ -1823,7 +1823,7 @@ update_rclocal() {
 	if [ ! -f "$marker" ]; then
 		if [ -e /etc/rc.local ] || [ -L /etc/rc.local ]; then
 			cp -p /etc/rc.local "$backup" || return 1
-			printf 'present\\n' > "$marker"
+			printf 'present\n' > "$marker"
 		else
 			printf 'absent\\n' > "$marker"
 		fi
