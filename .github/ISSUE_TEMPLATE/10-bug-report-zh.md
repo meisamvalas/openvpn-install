@@ -10,7 +10,7 @@ assignees: ''
 **任务列表**
 
 - [ ] 我已阅读[自述文件](https://github.com/meisamvalas/openvpn-install/blob/feature/personal-openvpn-manager/README.md)
-- [ ] 我已按照说明[配置 VPN 客户端](https://github.com/meisamvalas/openvpn-install/blob/feature/personal-openvpn-manager/docs/clients-zh.md)
+- [ ] 我已按照说明[配置 VPN 客户端](https://github.com/meisamvalas/openvpn-install/blob/feature/personal-openvpn-manager/docs/clients.md)
 - [ ] 我搜索了已有的 [Issues](https://github.com/meisamvalas/openvpn-install/issues)
 - [ ] 这个 bug 是关于 VPN 安装脚本，而不是 OpenVPN 本身
 
@@ -59,7 +59,7 @@ sudo journalctl -u openvpn-iptables -n 50
 - 架构: [比如 x86_64, arm64]
 - 服务提供商（如果适用）: [比如 GCP, AWS]
 - 外部防火墙/NAT: [比如 UDP 1194 已开放，自定义 TCP/UDP 端口已开放，不适用]
-- 使用的脚本命令: [比如 `sudo bash openvpn.sh --auto`, `sudo bash openvpn.sh --addclient client2`]
+- 使用的脚本命令: [比如 `sudo bash openvpn.sh --addclient client2`]
 - 自定义安装选项（如果使用）: [比如 `--listenaddr`, `--serveraddr`, `--proto`, `--port`, `--clientname`, `--dns1`, `--dns2`]
 
 **客户端信息（如果适用，请填写以下信息）**
