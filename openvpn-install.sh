@@ -453,6 +453,7 @@ show_config() {
 	esac
 	echo "  First client   : $client"
 	echo "  Certificate    : \${cert_days:-3650} days"
+	if [ "$first_client_auth" = 1 ]; then echo "  Client auth    : Certificate + username/password"; else echo "  Client auth    : Certificate only"; fi
 	echo "  Routing mode   : \${routing_mode:-full} tunnel"
 	if [ "$protocol" = "both" ]; then echo "  Tunnel networks: UDP 10.8.0.0/24, TCP 10.9.0.0/24"; else echo "  Tunnel network : 10.8.0.0/24"; fi
 }
@@ -570,6 +571,55 @@ select_dns() {
 	if [ "$dns" = 7 ]; then
 		enter_custom_dns
 	fi
+}
+
+select_first_client_auth() {
+	first_client_auth=0
+	first_client_username=""
+	first_client_password=""
+	if [ "$auto" = 0 ]; then
+		echo
+		echo "Authentication for the first client:"
+		echo "Recommendation: certificate-only for simpler setup; username/password adds a second factor of knowledge, not MFA."
+		read -rp "Require an additional username and password? [y/N]: " auth_choice
+		case "$auth_choice" in
+			[yY]|[yY][eE][sS])
+				first_client_auth=1
+				read -rp "Username (1-64 letters, numbers, . _ -): " first_client_username
+				until [[ "$first_client_username" =~ ^[A-Za-z0-9_.-]{1,64}$ ]]; do
+					echo "Invalid username."
+					read -rp "Username: " first_client_username
+				done
+				read -rsp "Password (minimum 12 characters): " first_client_password; echo
+				until [ "\${#first_client_password}" -ge 12 ]; do
+					echo "Use at least 12 characters."
+					read -rsp "Password: " first_client_password; echo
+				done
+				local confirm_password
+				read -rsp "Confirm password: " confirm_password; echo
+				until [ "$first_client_password" = "$confirm_password" ]; do
+					echo "Passwords do not match."
+					read -rsp "Password: " first_client_password; echo
+					read -rsp "Confirm password: " confirm_password; echo
+				done
+				unset confirm_password
+				;;
+		esac
+	fi
+}
+
+save_first_client_auth() {
+	[ "$first_client_auth" = 1 ] || return 0
+	ensure_client_control_scripts || return 1
+	local salt hash tmp
+	salt=$(openssl rand -hex 8) || return 1
+	hash=$(printf '%s' "$first_client_password" | openssl passwd -6 -salt "$salt" -stdin) || return 1
+	unset first_client_password
+	tmp=$(mktemp /etc/openvpn/server/client-auth.db.XXXXXX) || return 1
+	printf '%s\\t%s\\t%s\\n' "$client" "$first_client_username" "$hash" > "$tmp"
+	chown root:"$group_name" "$tmp"; chmod 640 "$tmp"
+	mv -f "$tmp" /etc/openvpn/server/client-auth.db
+	unset first_client_username
 }
 
 enter_first_client_name() {
@@ -1781,6 +1831,9 @@ server_addr=""
 server_proto=""
 server_port=""
 first_client_name=""
+first_client_auth=0
+first_client_username=""
+first_client_password=""
 unsanitized_client=""
 client=""
 dns=""
@@ -1883,6 +1936,7 @@ if [[ ! -e "$OVPN_CONF" ]]; then
 	select_routing_mode
 	select_certificate_validity
 	enter_first_client_name
+	select_first_client_auth
 	show_config
 	show_setup_ready
 	check_firewall
@@ -1893,6 +1947,7 @@ if [[ ! -e "$OVPN_CONF" ]]; then
 	install_easyrsa
 	create_pki_and_certs
 	create_server_config
+	save_first_client_auth
 	update_sysctl
 	create_firewall_rules
 	if [ "$os" != "openSUSE" ]; then
