@@ -74,6 +74,11 @@ class ProposalTests(unittest.TestCase):
 
 
 class HttpSecurityTests(unittest.IsolatedAsyncioTestCase):
+
+    def test_fastmcp_streamable_http_app_builds(self):
+        app = server.mcp.streamable_http_app()
+        self.assertIsNotNone(app)
+
     async def _request(self, headers):
         from openvpn_manager_mcp.http_server import PublicEndpointSecurity
         calls = []
