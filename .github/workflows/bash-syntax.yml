@@ -95,6 +95,7 @@ jobs:
               "is_private_vpn_network",
               "mask_to_prefix",
               "cidr_overlaps_local_network",
+              "port_is_available",
           ]
           functions = []
           for name in names:
@@ -125,6 +126,25 @@ jobs:
           [[ "$(mask_to_prefix 255.255.255.0)" == "24" ]]
           cidr_overlaps_local_network 10.8.0.0/24
           ! cidr_overlaps_local_network 192.168.2.0/24
+          ss() {
+            case "$*" in
+              "-H -lun") printf '%s\\n' "${SS_UDP:-}" ;;
+              "-H -ltn") printf '%s\\n' "${SS_TCP:-}" ;;
+            esac
+          }
+          port=1194
+          protocol=udp
+          SS_UDP='UNCONN 0 0 0.0.0.0:1194 0.0.0.0:*'
+          ! port_is_available
+          SS_UDP='UNCONN 0 0 0.0.0.0:5353 0.0.0.0:*'
+          port_is_available
+          protocol=tcp
+          SS_TCP='LISTEN 0 128 [::]:1194 [::]:*'
+          ! port_is_available
+          protocol=both
+          SS_UDP='UNCONN 0 0 0.0.0.0:5353 0.0.0.0:*'
+          SS_TCP='LISTEN 0 128 0.0.0.0:1194 0.0.0.0:*'
+          ! port_is_available
           '''
           script = "\n".join(functions) + "\n" + harness
           subprocess.run(["bash", "-e", "-c", script], check=True)
