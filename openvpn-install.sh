@@ -556,18 +556,40 @@ select_protocol() {
 	fi
 }
 
+port_is_available() {
+	local transport
+	command -v ss >/dev/null 2>&1 || return 0
+	for transport in $([ "$protocol" = "both" ] && echo "udp tcp" || echo "$protocol"); do
+		if ss -H -lntu 2>/dev/null | awk -v t="$transport" -v p=":$port" '$1 == t && $5 ~ (p "$") { found=1 } END { exit !found }'; then
+			echo "Port $port/$transport is already in use."
+			return 1
+		fi
+	done
+	return 0
+}
+
 select_port() {
 	if [ "$auto" = 0 ]; then
 		echo
 		echo "Which port should OpenVPN listen on?"
+		echo "Recommendation: 1194; choose an unused port allowed by your provider firewall."
 		read -rp "Port [1194]: " port
-		until [[ -z "$port" || "$port" =~ ^[0-9]+$ && "$port" -ge 1 && "$port" -le 65535 ]]; do
+		[[ -z "$port" ]] && port=1194
+		until [[ "$port" =~ ^[0-9]+$ && "$port" -ge 1 && "$port" -le 65535 ]]; do
 			echo "$port: invalid port."
 			read -rp "Port [1194]: " port
+			[[ -z "$port" ]] && port=1194
 		done
-		[[ -z "$port" ]] && port=1194
+		until port_is_available; do
+			read -rp "Choose another port (1-65535): " port
+			until [[ "$port" =~ ^[0-9]+$ && "$port" -ge 1 && "$port" -le 65535 ]]; do
+				echo "Invalid port."
+				read -rp "Choose another port (1-65535): " port
+			done
+		done
 	else
 		[ -n "$server_port" ] && port="$server_port" || port=1194
+		port_is_available || exiterr "Requested port $port is already in use."
 	fi
 }
 
@@ -637,6 +659,7 @@ select_dns() {
 	else
 		dns=2
 	fi
+	[ -n "$dns" ] || dns=2
 	if [ "$dns" = 7 ]; then
 		enter_custom_dns
 	fi
@@ -1289,12 +1312,21 @@ manage_client_authentication() {
 		echo "That username is already assigned to another client."
 		return 1
 	fi
-	read -rsp "Password (or type b to cancel): " password; echo
+	read -rsp "Password (minimum 12 characters; b to cancel): " password; echo
 	[[ "$password" =~ ^[bB]$ ]] && { unset password; echo "Cancelled. No changes were made."; return 0; }
-	[ -n "$password" ] || { echo "Password cannot be empty."; return 1; }
+	until [ "\${#password}" -ge 12 ]; do
+		echo "Use at least 12 characters."
+		read -rsp "Password (minimum 12 characters; b to cancel): " password; echo
+		[[ "$password" =~ ^[bB]$ ]] && { unset password; echo "Cancelled. No changes were made."; return 0; }
+	done
 	read -rsp "Confirm password: " confirm; echo
 	[[ "$confirm" =~ ^[bB]$ ]] && { unset password confirm; echo "Cancelled. No changes were made."; return 0; }
-	[ "$password" = "$confirm" ] || { unset password confirm; echo "Passwords do not match."; return 1; }
+	until [ "$password" = "$confirm" ]; do
+		echo "Passwords do not match."
+		read -rsp "Password: " password; echo
+		read -rsp "Confirm password: " confirm; echo
+		[[ "$password" =~ ^[bB]$ || "$confirm" =~ ^[bB]$ ]] && { unset password confirm; echo "Cancelled. No changes were made."; return 0; }
+	done
 
 	ensure_client_control_scripts || { unset password confirm; return 1; }
 	salt=$(openssl rand -hex 8) || { unset password confirm; return 1; }
@@ -1594,9 +1626,8 @@ start_openvpn_service() {
 finish_setup() {
 	echo
 	echo "Finished!"
-	echo
-	echo "The client configuration is available in: $export_dir$client.ovpn"
-	echo "New clients can be added by running this script again."
+	print_client_action created
+	echo "New clients can be added from Client Management."
 }
 
 terminal_clear() {
@@ -1790,10 +1821,13 @@ revoke_client_ovpn() {
 	cd /etc/openvpn/server/easy-rsa/ || exit 1
 	(
 		set -x
-		./easyrsa --batch revoke "$client" >/dev/null 2>&1
-		./easyrsa --batch --days=3650 gen-crl >/dev/null 2>&1
-	)
-	rm -f /etc/openvpn/server/crl.pem
+		./easyrsa --batch revoke "$client" >/dev/null 2>&1 || exit 1
+		./easyrsa --batch --days=3650 gen-crl >/dev/null 2>&1 || exit 1
+	) || { echo "Failed to revoke the certificate or generate a new CRL; the existing CRL was preserved."; return 1; }
+	local crl_tmp
+	crl_tmp=$(mktemp /etc/openvpn/server/crl.pem.XXXXXX) || return 1
+	install -o nobody -g "$group_name" -m 640 /etc/openvpn/server/easy-rsa/pki/crl.pem "$crl_tmp" || { rm -f "$crl_tmp"; return 1; }
+	mv -f "$crl_tmp" /etc/openvpn/server/crl.pem || { rm -f "$crl_tmp"; return 1; }
 	rm -f /etc/openvpn/server/easy-rsa/pki/reqs/"$client".req
 	rm -f /etc/openvpn/server/easy-rsa/pki/private/"$client".key
 	if [ -f /etc/openvpn/server/client-auth.db ]; then
@@ -1929,8 +1963,8 @@ check_tun
 if [ "$add_client" = 1 ]; then
 	show_header
 	echo
-	build_client_config
-	new_client
+	build_client_config || exiterr "Could not create the client certificate."
+	new_client || exiterr "Could not export the client profile."
 	print_client_action added
 	exit 0
 fi
@@ -2043,15 +2077,16 @@ else
 		case "$option" in
 			1)
 				if enter_client_name; then
-					build_client_config
-					new_client
-					print_client_action added
+					if build_client_config && new_client; then
+						print_client_action added
+					else
+						echo "Client creation failed; check the EasyRSA and export errors above."
+					fi
 				fi
 			;;
 			2)
 				if check_clients && select_client_to export; then
-					new_client
-					print_client_action exported
+					if new_client; then print_client_action exported; else echo "Client export failed."; fi
 				fi
 			;;
 			3)
