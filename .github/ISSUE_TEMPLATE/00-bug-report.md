@@ -9,9 +9,9 @@ assignees: ''
 
 **Checklist**
 
-- [ ] I read the [README](https://github.com/hwdsl2/openvpn-install/blob/master/README.md)
-- [ ] I followed instructions to [configure VPN clients](https://github.com/hwdsl2/openvpn-install/blob/master/docs/clients.md)
-- [ ] I searched existing [Issues](https://github.com/hwdsl2/openvpn-install/issues?q=is%3Aissue)
+- [ ] I read the [README](https://github.com/meisamvalas/openvpn-install/blob/feature/personal-openvpn-manager/README.md)
+- [ ] I followed instructions to [configure VPN clients](https://github.com/meisamvalas/openvpn-install/blob/feature/personal-openvpn-manager/docs/clients.md)
+- [ ] I searched existing [Issues](https://github.com/meisamvalas/openvpn-install/issues)
 - [ ] This bug is about the VPN setup script, and not OpenVPN itself
 
 <!---
