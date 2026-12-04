@@ -1,0 +1,42 @@
+#!/bin/bash
+# Root-owned, allowlisted action bridge for the unprivileged MCP service.
+set -euo pipefail
+ACTION="${1:-}"
+ARG="${2:-}"
+INSTALLER="/usr/local/bin/openvpn-install.sh"
+
+valid_name() {
+  [[ "$1" =~ ^[A-Za-z0-9_-]{1,64}$ ]]
+}
+
+case "$ACTION" in
+  add-client)
+    valid_name "$ARG" || { echo "Invalid client name." >&2; exit 2; }
+    [[ -x "$INSTALLER" ]] || { echo "OpenVPN installer helper is missing." >&2; exit 3; }
+    exec "$INSTALLER" --addclient "$ARG"
+    ;;
+  revoke-client)
+    valid_name "$ARG" || { echo "Invalid client name." >&2; exit 2; }
+    [[ -x "$INSTALLER" ]] || { echo "OpenVPN installer helper is missing." >&2; exit 3; }
+    exec "$INSTALLER" --revokeclient "$ARG" --yes
+    ;;
+  restart)
+    [[ -f /etc/openvpn/server/server.conf ]] || { echo "OpenVPN is not installed." >&2; exit 3; }
+    units=()
+    for unit in openvpn-server@server.service openvpn@server.service; do
+      if systemctl cat "$unit" >/dev/null 2>&1; then units+=("$unit"); fi
+    done
+    if [[ -f /etc/openvpn/server/server-tcp.conf ]]; then
+      for unit in openvpn-server@server-tcp.service openvpn@server-tcp.service; do
+        if systemctl cat "$unit" >/dev/null 2>&1; then units+=("$unit"); fi
+      done
+    fi
+    (("${#units[@]}" > 0)) || { echo "No supported OpenVPN service units found." >&2; exit 4; }
+    for unit in "${units[@]}"; do systemctl restart "$unit"; done
+    printf 'Restarted: %s\n' "${units[*]}"
+    ;;
+  *)
+    echo "Unsupported action." >&2
+    exit 2
+    ;;
+esac
