@@ -934,28 +934,28 @@ create_firewall_rules() {
 	if systemctl is-active --quiet firewalld.service; then
 		if [ "$protocol" = "both" ]; then
 			for proto in udp tcp; do
-				firewall-cmd -q --add-port="$port"/"$proto"
-				firewall-cmd -q --permanent --add-port="$port"/"$proto"
+				firewall-cmd -q --add-port="$port"/"$proto" || return 1
+				firewall-cmd -q --permanent --add-port="$port"/"$proto" || return 1
 			done
 		else
-			firewall-cmd -q --add-port="$port"/"$protocol"
-			firewall-cmd -q --permanent --add-port="$port"/"$protocol"
+			firewall-cmd -q --add-port="$port"/"$protocol" || return 1
+			firewall-cmd -q --permanent --add-port="$port"/"$protocol" || return 1
 		fi
-		firewall-cmd -q --zone=trusted --add-source=${vpn_cidr}
-		firewall-cmd -q --permanent --zone=trusted --add-source=${vpn_cidr}
-		firewall-cmd -q --direct --add-rule ipv4 nat POSTROUTING 0 -s ${vpn_cidr} ! -d ${vpn_cidr} -j MASQUERADE
-		firewall-cmd -q --permanent --direct --add-rule ipv4 nat POSTROUTING 0 -s ${vpn_cidr} ! -d ${vpn_cidr} -j MASQUERADE
+		firewall-cmd -q --zone=trusted --add-source=${vpn_cidr} || return 1
+		firewall-cmd -q --permanent --zone=trusted --add-source=${vpn_cidr} || return 1
+		firewall-cmd -q --direct --add-rule ipv4 nat POSTROUTING 0 -s ${vpn_cidr} ! -d ${vpn_cidr} -j MASQUERADE || return 1
+		firewall-cmd -q --permanent --direct --add-rule ipv4 nat POSTROUTING 0 -s ${vpn_cidr} ! -d ${vpn_cidr} -j MASQUERADE || return 1
 		if [ "$protocol" = "both" ]; then
-			firewall-cmd -q --zone=trusted --add-source="$tcp_subnet"
-			firewall-cmd -q --permanent --zone=trusted --add-source="$tcp_subnet"
-			firewall-cmd -q --direct --add-rule ipv4 nat POSTROUTING 0 -s "$tcp_subnet" ! -d "$tcp_subnet" -j MASQUERADE
-			firewall-cmd -q --permanent --direct --add-rule ipv4 nat POSTROUTING 0 -s "$tcp_subnet" ! -d "$tcp_subnet" -j MASQUERADE
+			firewall-cmd -q --zone=trusted --add-source="$tcp_subnet" || return 1
+			firewall-cmd -q --permanent --zone=trusted --add-source="$tcp_subnet" || return 1
+			firewall-cmd -q --direct --add-rule ipv4 nat POSTROUTING 0 -s "$tcp_subnet" ! -d "$tcp_subnet" -j MASQUERADE || return 1
+			firewall-cmd -q --permanent --direct --add-rule ipv4 nat POSTROUTING 0 -s "$tcp_subnet" ! -d "$tcp_subnet" -j MASQUERADE || return 1
 		fi
 		if [[ -n "$ip6" ]]; then
-			firewall-cmd -q --zone=trusted --add-source=fddd:1194:1194:1194::/64
-			firewall-cmd -q --permanent --zone=trusted --add-source=fddd:1194:1194:1194::/64
-			firewall-cmd -q --direct --add-rule ipv6 nat POSTROUTING 0 -s fddd:1194:1194:1194::/64 ! -d fddd:1194:1194:1194::/64 -j MASQUERADE
-			firewall-cmd -q --permanent --direct --add-rule ipv6 nat POSTROUTING 0 -s fddd:1194:1194:1194::/64 ! -d fddd:1194:1194:1194::/64 -j MASQUERADE
+			firewall-cmd -q --zone=trusted --add-source=fddd:1194:1194:1194::/64 || return 1
+			firewall-cmd -q --permanent --zone=trusted --add-source=fddd:1194:1194:1194::/64 || return 1
+			firewall-cmd -q --direct --add-rule ipv6 nat POSTROUTING 0 -s fddd:1194:1194:1194::/64 ! -d fddd:1194:1194:1194::/64 -j MASQUERADE || return 1
+			firewall-cmd -q --permanent --direct --add-rule ipv6 nat POSTROUTING 0 -s fddd:1194:1194:1194::/64 ! -d fddd:1194:1194:1194::/64 -j MASQUERADE || return 1
 		fi
 	else
 		local iptables_path ip6tables_path
@@ -1003,7 +1003,7 @@ EOF
 		echo "RemainAfterExit=yes
 [Install]
 WantedBy=multi-user.target" >> /etc/systemd/system/openvpn-iptables.service
-		systemctl enable --now openvpn-iptables.service >/dev/null 2>&1
+		systemctl enable --now openvpn-iptables.service >/dev/null 2>&1 || return 1
 	fi
 }
 
@@ -1638,8 +1638,8 @@ net.ipv4.tcp_congestion_control = bbr
 EOF
 	fi
 	# Apply sysctl settings
-	sysctl -e -q -p "$conf_fwd"
-	sysctl -e -q -p "$conf_opt"
+	sysctl -e -q -p "$conf_fwd" || return 1
+	sysctl -e -q -p "$conf_opt" || return 1
 }
 
 update_rclocal() {
@@ -2337,15 +2337,15 @@ if [[ ! -e "$OVPN_CONF" ]]; then
 	create_pki_and_certs
 	create_server_config
 	save_first_client_auth || exiterr "Could not save first-client authentication credentials."
-	update_sysctl
-	create_firewall_rules
+	update_sysctl || exiterr "Could not enable IP forwarding."
+	create_firewall_rules || exiterr "Could not configure the firewall rules."
 	if [ "$os" != "openSUSE" ]; then
-		update_rclocal
+		update_rclocal || exiterr "Could not configure firewall persistence."
 	fi
-	update_selinux
-	create_client_common
-	start_openvpn_service
-	new_client
+	update_selinux || exiterr "Could not configure SELinux port access."
+	create_client_common || exiterr "Could not create client connection templates."
+	start_openvpn_service || exiterr "OpenVPN services failed to start; inspect systemctl status and journal logs."
+	new_client || exiterr "Could not export the first client profile."
 	finish_setup
 	printf "\nPress Enter to open the management menu..."
 	read -r _
