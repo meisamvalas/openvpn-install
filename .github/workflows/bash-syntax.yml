@@ -208,9 +208,9 @@ jobs:
           source = pathlib.Path("openvpn-install.sh").read_text()
 
           def extract_hook(filename, marker):
-              header = f"cat > \"$base/{filename}\" <<'{marker}'\\n"
+              header = f"cat > \"$base/{filename}\" <<'{marker}'\n"
               start = source.index(header) + len(header)
-              end = source.index(f"\\n{marker}", start)
+              end = source.index(f"\n{marker}", start)
               return source[start:end]
 
           with tempfile.TemporaryDirectory() as tmp:
@@ -235,10 +235,10 @@ jobs:
                   input=password, text=True, capture_output=True, check=True
               ).stdout.strip()
               (base / "client-auth.db").write_text(
-                  f"client1\\tuser1\\t{password_hash}\\nclient2\\tuser2\\t{password_hash}\\n"
+                  f"client1\tuser1\t{password_hash}\nclient2\tuser2\t{password_hash}\n"
               )
-              (base / "auth-lockout-policy").write_text("5 900\\n")
-              (base / "client-limits" / "client1").write_text("1\\n")
+              (base / "auth-lockout-policy").write_text("5 900\n")
+              (base / "client-limits" / "client1").write_text("1\n")
 
               def env_for(cn, ip, port):
                   return {
@@ -253,7 +253,7 @@ jobs:
 
               def auth(cn, ip, port, user, secret):
                   credentials = pathlib.Path(tmp) / "credentials"
-                  credentials.write_text(f"{user}\\n{secret}\\n")
+                  credentials.write_text(f"{user}\n{secret}\n")
                   return subprocess.run(
                       ["bash", str(base / "client-auth-verify.sh"), str(credentials)],
                       env=env_for(cn, ip, port), capture_output=True, text=True
@@ -288,10 +288,10 @@ jobs:
               assert auth("certonly", "198.51.100.12", 53002, "unexpected", "unexpected").returncode != 0
 
               # Lockout is enforced per certificate and resets after the configured window.
-              (base / "auth-lockout-policy").write_text("1 900\\n")
+              (base / "auth-lockout-policy").write_text("1 900\n")
               assert auth("client2", "198.51.100.13", 53003, "user2", "wrong-password").returncode != 0
               assert auth("client2", "198.51.100.13", 53003, "user2", password).returncode != 0
-              (base / "auth-lockout-policy").write_text("5 900\\n")
+              (base / "auth-lockout-policy").write_text("5 900\n")
               assert auth("client2", "198.51.100.13", 53003, "user2", password).returncode == 0
 
           print("Authentication, lockout, one-time auth markers and per-client session limits passed.")
