@@ -190,6 +190,7 @@ check_args() {
 	if [ "$export_client" = 1 ] || [ "$revoke_client" = 1 ]; then
 		set_client_name
 		[ -n "$client" ] && [ -e "/etc/openvpn/server/easy-rsa/pki/issued/$client.crt" ] || exiterr "Invalid client name, or client does not exist."
+		grep -q "^V.*CN=$client$" /etc/openvpn/server/easy-rsa/pki/index.txt || exiterr "Client does not have a currently valid certificate."
 	fi
 }
 
@@ -1514,7 +1515,13 @@ get_export_dir() {
 }
 
 write_client_profile() {
-	local profile="$1" common_file="$2"
+	local profile="$1" common_file="$2" tmp
+	[ -s "$common_file" ] || { echo "Missing client connection template: $common_file" >&2; return 1; }
+	[ -s /etc/openvpn/server/easy-rsa/pki/ca.crt ] || return 1
+	[ -s /etc/openvpn/server/easy-rsa/pki/issued/"$client".crt ] || return 1
+	[ -s /etc/openvpn/server/easy-rsa/pki/private/"$client".key ] || return 1
+	[ -s /etc/openvpn/server/tc.key ] || return 1
+	tmp=$(mktemp "$profile.XXXXXX") || return 1
 	{
 		cat "$common_file"
 		if client_auth_enabled "$client"; then echo "auth-user-pass"; fi
@@ -1530,11 +1537,11 @@ write_client_profile() {
 		echo "<tls-crypt>"
 		sed -ne '/BEGIN OpenVPN Static key/,$ p' /etc/openvpn/server/tc.key
 		echo "</tls-crypt>"
-	} > "$profile"
-	chmod 600 "$profile"
-	if [ "$export_to_home_dir" = 1 ]; then chown "$SUDO_USER:$SUDO_USER" "$profile"; fi
+	} > "$tmp" || { rm -f "$tmp"; return 1; }
+	chmod 600 "$tmp" || { rm -f "$tmp"; return 1; }
+	if [ "$export_to_home_dir" = 1 ]; then chown "$SUDO_USER:$SUDO_USER" "$tmp" || { rm -f "$tmp"; return 1; }; fi
+	mv -f "$tmp" "$profile" || { rm -f "$tmp"; return 1; }
 }
-
 ensure_dual_client_templates() {
 	local host port proto proto_name
 	[ -f /etc/openvpn/server/server-tcp.conf ] || return 0
@@ -1568,8 +1575,12 @@ new_client() {
 	get_export_dir
 	if [ -f /etc/openvpn/server/server-tcp.conf ]; then
 		ensure_dual_client_templates || return 1
-		write_client_profile "$export_dir$client-udp.ovpn" /etc/openvpn/server/client-common-udp.txt
-		write_client_profile "$export_dir$client-tcp.ovpn" /etc/openvpn/server/client-common-tcp.txt
+		if write_client_profile "$export_dir$client-udp.ovpn" /etc/openvpn/server/client-common-udp.txt \
+			&& write_client_profile "$export_dir$client-tcp.ovpn" /etc/openvpn/server/client-common-tcp.txt; then
+			return 0
+		fi
+		rm -f "$export_dir$client-udp.ovpn" "$export_dir$client-tcp.ovpn"
+		return 1
 	else
 		write_client_profile "$export_dir$client.ovpn" /etc/openvpn/server/client-common.txt
 	fi
@@ -2185,7 +2196,7 @@ fi
 
 if [ "$export_client" = 1 ]; then
 	show_header
-	new_client
+	new_client || exiterr "Could not export the client profile."
 	print_client_action exported
 	exit 0
 fi
@@ -2205,7 +2216,7 @@ if [ "$revoke_client" = 1 ]; then
 	confirm_revoke_client
 	if [[ "$revoke" =~ ^[yY]$ ]]; then
 		print_revoke_client
-		revoke_client_ovpn
+		revoke_client_ovpn || exiterr "Client revocation did not complete successfully."
 		print_client_revoked
 		exit 0
 	else
@@ -2316,8 +2327,7 @@ else
 					confirm_revoke_client
 					if [[ "$revoke" =~ ^[yY]$ ]]; then
 						print_revoke_client
-						revoke_client_ovpn
-						print_client_revoked
+						if revoke_client_ovpn; then print_client_revoked; else echo "Client revocation failed; inspect the error above."; fi
 					else
 						print_client_revocation_aborted
 					fi
