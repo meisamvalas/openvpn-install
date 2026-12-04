@@ -59,5 +59,19 @@ class ProposalTests(unittest.TestCase):
         self.assertIn("VPS writes are disabled", result)
 
 
+    @patch.object(server, "_client_records", return_value=[{"name": "client1", "status": "valid", "expires": ""}])
+    @patch.object(server, "_config_fingerprint", return_value="test-fingerprint")
+    def test_port_proposal_validates_range(self, _fingerprint, _clients):
+        proposal = json.loads(server.openvpn_propose_action("set_port", value="1194"))
+        self.assertEqual(proposal["action"], "set_port")
+        self.assertEqual(proposal["arguments"]["value"], "1194")
+
+    @patch.object(server, "_client_records", return_value=[{"name": "client1", "status": "valid", "expires": ""}])
+    @patch.object(server, "_config_fingerprint", return_value="test-fingerprint")
+    def test_port_proposal_rejects_out_of_range(self, _fingerprint, _clients):
+        result = server.openvpn_propose_action("set_port", value="70000")
+        self.assertIn("1 to 65535", result)
+
+
 if __name__ == "__main__":
     unittest.main()
