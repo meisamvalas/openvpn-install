@@ -2031,9 +2031,9 @@ start_openvpn_service() {
 install_mcp_manager() {
 	echo
 	echo "Optional AI control for OpenVPN is provided by the local MCP service."
-	echo "It installs on this VPS and connects privately through OpenAI Secure MCP Tunnel."
-	if systemctl is-active --quiet openvpn-manager-mcp-tunnel.service 2>/dev/null; then
-		echo "An MCP service is already installed. This can update/reconfigure it."
+	echo "It runs on this VPS and exposes authenticated HTTPS Streamable HTTP at its public IP; no domain or vendor-specific tunnel is required."
+	if systemctl is-active --quiet openvpn-manager-mcp.service 2>/dev/null; then
+		echo "An MCP HTTPS service is already installed. This can update it."
 	fi
 	read -rp "Install or update the optional OpenVPN MCP service now? [y/N]: " mcp_answer
 	case "$mcp_answer" in [yY]|[yY][eE][sS]) ;; *) echo "MCP installation skipped."; return 0 ;; esac
