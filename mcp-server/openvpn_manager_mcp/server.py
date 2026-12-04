@@ -300,7 +300,7 @@ def main() -> None:
         import uvicorn
     except ImportError as exc:
         raise SystemExit("uvicorn is required for Streamable HTTP transport.") from exc
-    app = _bearer_guard(mcp.streamable_http_app(), token)
+    app = _bearer_guard(mcp.streamable_http_app(host="0.0.0.0"), token)
     uvicorn.run(app, host=os.getenv("OPENVPN_MCP_HOST", "127.0.0.1"),
                 port=int(os.getenv("OPENVPN_MCP_PORT", "8765")),
                 access_log=False, proxy_headers=False)
