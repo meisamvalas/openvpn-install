@@ -1267,9 +1267,9 @@ client_auth_enabled() {
 
 ensure_client_control_scripts() {
 	local base="/etc/openvpn/server"
-	mkdir -p "$base/client-limit-state" "$base/client-limits" "$base/auth-failures"
-	chown root:"$group_name" "$base/client-limit-state" "$base/client-limits" "$base/auth-failures"
-	chmod 2770 "$base/client-limit-state" "$base/client-limits" "$base/auth-failures"
+	mkdir -p "$base/client-limit-state" "$base/client-limits" "$base/auth-failures" "$base/auth-success"
+	chown root:"$group_name" "$base/client-limit-state" "$base/client-limits" "$base/auth-failures" "$base/auth-success"
+	chmod 2770 "$base/client-limit-state" "$base/client-limits" "$base/auth-failures" "$base/auth-success"
 	if [ ! -s "$base/auth-lockout-policy" ]; then printf '5 900\n' > "$base/auth-lockout-policy"; fi
 	if [ ! -s "$base/auth-password-min-length" ]; then printf '12\n' > "$base/auth-password-min-length"; fi
 	chown root:"$group_name" "$base/auth-lockout-policy" "$base/auth-password-min-length"
@@ -1306,6 +1306,13 @@ salt=$(printf '%s' "$expected_hash" | cut -d '$' -f 3)
 actual_hash=$(printf '%s' "$password" | openssl passwd -6 -salt "$salt" -stdin 2>/dev/null) || actual_hash=""
 if [ "$username" = "$expected_user" ] && [ -n "$salt" ] && [ "$actual_hash" = "$expected_hash" ]; then
 	rm -f "$state"
+	session=$(printf '%s' "${proto:-unknown}_${untrusted_ip:-unknown}_${untrusted_port:-0}" | tr -c 'A-Za-z0-9_.-' '_')
+	find "$base/auth-success" -maxdepth 1 -type f -name "$cn.*.auth" -mmin +10 -delete
+	marker="$base/auth-success/$cn.$session.auth"
+	tmp=$(mktemp "$base/auth-success/$cn.XXXXXX")
+	printf 'ok\n' > "$tmp"
+	chmod 640 "$tmp"
+	mv -f "$tmp" "$marker"
 	exit 0
 fi
 failures=$((failures + 1))
@@ -1322,7 +1329,10 @@ cn="${common_name:-}"
 case "$cn" in ''|*[!A-Za-z0-9_-]*) exit 1 ;; esac
 db="$base/client-auth.db"
 if awk -F '\t' -v cn="$cn" '$1 == cn { found=1 } END { exit !found }' "$db"; then
-	[ -n "${username:-}" ] || exit 1
+	session=$(printf '%s' "${proto:-unknown}_${trusted_ip:-unknown}_${trusted_port:-0}" | tr -c 'A-Za-z0-9_.-' '_')
+	marker="$base/auth-success/$cn.$session.auth"
+	[ -s "$marker" ] || exit 1
+	rm -f "$marker"
 fi
 session=$(printf '%s' "${proto:-unknown}_${trusted_ip:-unknown}_${trusted_port:-0}" | tr -c 'A-Za-z0-9_.-' '_')
 state="$base/client-limit-state"
@@ -1586,6 +1596,7 @@ manage_client_authentication() {
 }
 restart_openvpn_service() {
 	find /etc/openvpn/server/client-limit-state -maxdepth 1 -type f -name '*.session' -delete 2>/dev/null || true
+	find /etc/openvpn/server/auth-success -maxdepth 1 -type f -delete 2>/dev/null || true
 	if [ "$os" != "openSUSE" ]; then
 		systemctl restart openvpn-server@server.service || return 1
 		[ ! -f /etc/openvpn/server/server-tcp.conf ] || systemctl restart openvpn-server@server-tcp.service || return 1
@@ -2284,6 +2295,7 @@ revoke_client_ovpn() {
 	rm -f /etc/openvpn/server/client-limits/"$client"
 	rm -f /etc/openvpn/server/client-limit-state/"$client".*.session
 	rm -f "/etc/openvpn/server/auth-failures/$client" "/etc/openvpn/server/auth-failures/$client".*
+	rm -f "/etc/openvpn/server/auth-success/$client".*
 	remove_client_conf
 }
 
