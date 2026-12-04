@@ -128,8 +128,8 @@ jobs:
           ! cidr_overlaps_local_network 192.168.2.0/24
           ss() {
             case "$*" in
-              "-H -lun") printf '%s\\n' "${SS_UDP:-}" ;;
-              "-H -ltn") printf '%s\\n' "${SS_TCP:-}" ;;
+              "-H -lun") printf '%s\n' "${SS_UDP:-}" ;;
+              "-H -ltn") printf '%s\n' "${SS_TCP:-}" ;;
             esac
           }
           port=1194
