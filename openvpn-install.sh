@@ -433,6 +433,46 @@ cidr_info() {
 	CIDR_NETMASK="$(( (mask >> 24) & 255 )).$(( (mask >> 16) & 255 )).$(( (mask >> 8) & 255 )).$(( mask & 255 ))"
 }
 
+mask_to_prefix() {
+	local mask="$1" value bit prefix=0 zero_seen=0
+	value=$(ipv4_to_int "$mask") || return 1
+	for ((bit=31; bit>=0; bit--)); do
+		if (( (value >> bit) & 1 )); then
+			(( zero_seen == 0 )) || return 1
+			((prefix++))
+		else
+			zero_seen=1
+		fi
+	done
+	(( prefix >= 16 && prefix <= 29 )) || return 1
+	printf '%s' "$prefix"
+}
+
+load_installed_settings() {
+	[ -f "$OVPN_CONF" ] || return 0
+	local server_net server_mask prefix tcp_net tcp_mask
+	read -r server_net server_mask < <(awk '$1 == "server" {print $2, $3; exit}' "$OVPN_CONF")
+	if [ -n "$server_net" ] && [ -n "$server_mask" ]; then
+		prefix=$(mask_to_prefix "$server_mask") || prefix=24
+		vpn_cidr="$server_net/$prefix"; vpn_network="$server_net"; vpn_netmask="$server_mask"
+	fi
+	if [ -f /etc/openvpn/server/server-tcp.conf ]; then
+		read -r tcp_net tcp_mask < <(awk '$1 == "server" {print $2, $3; exit}' /etc/openvpn/server/server-tcp.conf)
+		if [ -n "$tcp_net" ] && [ -n "$tcp_mask" ]; then
+			prefix=$(mask_to_prefix "$tcp_mask") || prefix=24
+			tcp_cidr="$tcp_net/$prefix"; tcp_network="$tcp_net"; tcp_netmask="$tcp_mask"
+		fi
+	else
+		tcp_cidr=""; tcp_network=""; tcp_netmask=""
+	fi
+	port=$(awk '$1 == "port" {print $2; exit}' "$OVPN_CONF")
+	protocol=$(awk '$1 == "proto" {print $2; exit}' "$OVPN_CONF")
+	[ ! -f /etc/openvpn/server/server-tcp.conf ] || protocol=both
+	ip=$(awk '$1 == "local" {print $2; exit}' "$OVPN_CONF")
+	if grep -q '^server-ipv6 ' "$OVPN_CONF"; then ip6=enabled; else ip6=""; fi
+	if grep -q '^push "redirect-gateway ' "$OVPN_CONF"; then routing_mode=full; else routing_mode=split; fi
+}
+
 cidr_overlaps_local_network() {
 	local candidate="$1" candidate_start candidate_end route
 	cidr_info "$candidate" || return 0
@@ -1219,6 +1259,12 @@ change_openvpn_port() {
 		[[ "$new_port" =~ ^[bB]$ || -z "$new_port" ]] && { echo "Port change cancelled. No changes were made."; return 0; }
 	done
 	[ "$new_port" != "$old_port" ] || { echo "The port is unchanged."; return 0; }
+	port="$new_port"
+	if ! port_is_available; then
+		echo "The requested port is already in use; no changes were made."
+		port="$old_port"
+		return 1
+	fi
 
 	conf_backup=$(mktemp) || return 1
 	common_backup=$(mktemp) || { rm -f "$conf_backup"; return 1; }
@@ -1285,8 +1331,8 @@ set_client_connection_limit() {
 	local limit
 	read -rp "Maximum simultaneous connections for $client (positive integer, or b to cancel): " limit
 	[[ "$limit" =~ ^[bB]$ || -z "$limit" ]] && { echo "Cancelled. No changes were made."; return 0; }
-	until [[ "$limit" =~ ^[1-9][0-9]*$ ]]; do
-		echo "Enter a positive integer or b to cancel."
+	until [[ "$limit" =~ ^[1-9][0-9]*$ && "$limit" -le 1000 ]]; do
+		echo "Enter an integer from 1 to 1000 or b to cancel."
 		read -rp "Maximum simultaneous connections for $client: " limit
 		[[ "$limit" =~ ^[bB]$ || -z "$limit" ]] && { echo "Cancelled. No changes were made."; return 0; }
 	done
