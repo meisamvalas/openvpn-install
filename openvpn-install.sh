@@ -1046,6 +1046,9 @@ change_openvpn_port() {
 	if [ "$old_protocol" = "both" ]; then
 		sed -i "s/^port[[:space:]].*/port $new_port/" /etc/openvpn/server/server-tcp.conf
 		sed -i -E "s/(remote[[:space:]]+$remote_host[[:space:]]+)[0-9]+/\\1$new_port/g" /etc/openvpn/server/client-common.txt
+		for common_file in /etc/openvpn/server/client-common-udp.txt /etc/openvpn/server/client-common-tcp.txt; do
+			[ ! -f "$common_file" ] || sed -i -E "s/(remote[[:space:]]+$remote_host[[:space:]]+)[0-9]+/\\1$new_port/g" "$common_file"
+		done
 	else
 		sed -i "s/^remote[[:space:]].*/remote $remote_host $new_port/" /etc/openvpn/server/client-common.txt
 	fi
@@ -1255,9 +1258,37 @@ write_client_profile() {
 	if [ "$export_to_home_dir" = 1 ]; then chown "$SUDO_USER:$SUDO_USER" "$profile"; fi
 }
 
+ensure_dual_client_templates() {
+	local host port proto proto_name
+	[ -f /etc/openvpn/server/server-tcp.conf ] || return 0
+	if [ -f /etc/openvpn/server/client-common-udp.txt ] && [ -f /etc/openvpn/server/client-common-tcp.txt ]; then return 0; fi
+	host=$(awk '$1 == "remote" {print $2; exit}' /etc/openvpn/server/client-common.txt)
+	port=$(awk '$1 == "remote" {print $3; exit}' /etc/openvpn/server/client-common.txt)
+	[ -n "$host" ] && [[ "$port" =~ ^[0-9]+$ ]] || { echo "Cannot reconstruct UDP/TCP client endpoints."; return 1; }
+	for proto in udp tcp; do
+		proto_name="$proto"; [ "$proto" != tcp ] || proto_name=tcp-client
+		cat > "/etc/openvpn/server/client-common-$proto.txt" <<EOF
+client
+dev tun
+proto $proto_name
+remote $host $port
+resolv-retry infinite
+nobind
+persist-key
+persist-tun
+remote-cert-tls server
+auth SHA256
+cipher AES-128-GCM
+ignore-unknown-option block-outside-dns block-ipv6
+verb 3
+EOF
+	done
+}
+
 new_client() {
 	get_export_dir
 	if [ -f /etc/openvpn/server/server-tcp.conf ]; then
+		ensure_dual_client_templates || return 1
 		write_client_profile "$export_dir$client-udp.ovpn" /etc/openvpn/server/client-common-udp.txt
 		write_client_profile "$export_dir$client-tcp.ovpn" /etc/openvpn/server/client-common-tcp.txt
 	else
@@ -1518,7 +1549,12 @@ build_client_config() {
 
 print_client_action() {
 	echo
-	echo "$client $1. Configuration available in: $export_dir$client.ovpn"
+	if [ -f /etc/openvpn/server/server-tcp.conf ]; then
+		echo "$client $1. UDP profile: $export_dir$client-udp.ovpn"
+		echo "$client $1. TCP profile: $export_dir$client-tcp.ovpn"
+	else
+		echo "$client $1. Configuration available in: $export_dir$client.ovpn"
+	fi
 }
 
 print_check_clients() {
@@ -1582,6 +1618,7 @@ remove_client_conf() {
 		echo "Removing $ovpn_file..."
 		rm -f "$ovpn_file"
 	fi
+	rm -f "$export_dir$client-udp.ovpn" "$export_dir$client-tcp.ovpn"
 }
 
 revoke_client_ovpn() {
