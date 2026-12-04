@@ -87,6 +87,7 @@ jobs:
               "carrier-grade NAT",
               "previous-rc-local-state",
               "auth-failures",
+              "firewalld-added.rules",
               "auth-success",
               "auth-password-min-length",
               "auth-lockout-policy",
@@ -126,7 +127,6 @@ jobs:
               "ensure_dual_client_templates",
               "firewalld_add_tracked",
               "firewalld_remove_tracked",
-              "firewalld-added.rules",
               "tui_select",
           ]
           functions = []
