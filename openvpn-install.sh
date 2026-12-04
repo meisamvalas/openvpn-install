@@ -1777,7 +1777,7 @@ if [[ ! -e "$OVPN_CONF" ]]; then
 	finish_setup
 	printf "\nPress Enter to open the management menu..."
 	read -r _
-	exec "$0"
+	exec bash "$0"
 else
 	while true; do
 		select_menu_option
@@ -1833,7 +1833,10 @@ else
 					print_ovpn_removal_aborted
 				fi
 			;;
-			9) exit 0 ;;
+			9)
+				read -rp "Exit OpenVPN Manager? [y/N]: " exit_answer
+				[[ "$exit_answer" =~ ^[yY]$ ]] && exit 0
+			;;
 		esac
 	done
 fi
