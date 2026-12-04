@@ -208,7 +208,7 @@ jobs:
           source = pathlib.Path("openvpn-install.sh").read_text()
 
           def extract_hook(filename, marker):
-              header = f'cat > "$base/{filename}" <<\\'{marker}\\'\n'
+              header = f"cat > \"$base/{filename}\" <<'{marker}'\n"
               start = source.index(header) + len(header)
               end = source.index(f"\n{marker}", start)
               return source[start:end]
@@ -234,7 +234,7 @@ jobs:
                   ["openssl", "passwd", "-6", "-salt", "ci-test-salt", "-stdin"],
                   input=password, text=True, capture_output=True, check=True
               ).stdout.strip()
-              (base / "client-auth.db").write_text(f"client1\\tuser1\\t{password_hash}\n")
+              (base / "client-auth.db").write_text(f"client1\tuser1\t{password_hash}\n")
               (base / "auth-lockout-policy").write_text("5 900\n")
               (base / "client-limits" / "client1").write_text("1\n")
 
@@ -281,7 +281,7 @@ jobs:
               assert auth("client1", "198.51.100.11", 53001, "user1", password).returncode == 0
               assert connect("client1", "198.51.100.11", 53001).returncode == 0
 
-              (base / "client-auth.db").write_text(f"client1\\tuser1\\t{password_hash}\n")
+              (base / "client-auth.db").write_text(f"client1\tuser1\t{password_hash}\n")
               assert auth("certonly", "198.51.100.12", 53002, "", "").returncode == 0
               assert connect("certonly", "198.51.100.12", 53002).returncode == 0
               assert auth("certonly", "198.51.100.12", 53002, "unexpected", "unexpected").returncode != 0
