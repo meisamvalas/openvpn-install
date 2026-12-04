@@ -1778,9 +1778,109 @@ select_initial_menu_option() {
 	[ "$MENU_SELECTION" -eq 0 ]
 }
 
+change_routing_mode() {
+	local -a choices=("Full tunnel (route all client internet traffic through VPN)" "Split tunnel (only route VPN network traffic)" "Back")
+	tui_select "SERVER SETTINGS / ROUTING" "↑/↓ Navigate   Enter Select   Esc Back" "${choices[@]}" || return 0
+	case "$MENU_SELECTION" in
+		0)
+			for conf in "$OVPN_CONF" /etc/openvpn/server/server-tcp.conf; do
+				[ -f "$conf" ] || continue
+				grep -q '^push "redirect-gateway ' "$conf" || echo 'push "redirect-gateway def1 ipv6 bypass-dhcp"' >> "$conf"
+			done
+			routing_mode=full
+			;;
+		1)
+			for conf in "$OVPN_CONF" /etc/openvpn/server/server-tcp.conf; do
+				[ -f "$conf" ] || continue
+				sed -i '/^push "redirect-gateway /d' "$conf"
+			done
+			routing_mode=split
+			;;
+		*) return 0 ;;
+	esac
+	if restart_openvpn_service; then
+		echo "Routing mode changed to $routing_mode tunnel."
+	else
+		echo "Could not restart OpenVPN. Check service status and configuration."
+		return 1
+	fi
+}
+
+show_server_configuration() {
+	echo
+	echo "OpenVPN server configuration"
+	echo "  Protocol      : $protocol"
+	echo "  Port          : $port"
+	echo "  Primary subnet: $vpn_cidr"
+	[ -z "$tcp_cidr" ] || echo "  TCP subnet    : $tcp_cidr"
+	echo "  Routing       : $routing_mode tunnel"
+	echo "  UDP service   : $(systemctl is-active openvpn-server@server.service 2>/dev/null || systemctl is-active openvpn@server.service 2>/dev/null || true)"
+	if [ -f /etc/openvpn/server/server-tcp.conf ]; then
+		echo "  TCP service   : $(systemctl is-active openvpn-server@server-tcp.service 2>/dev/null || systemctl is-active openvpn@server-tcp.service 2>/dev/null || true)"
+	fi
+}
+
+manage_auth_lockout_policy() {
+	ensure_client_control_scripts || return 1
+	local attempts seconds minutes tmp
+	attempts=5; seconds=900
+	if [ -r /etc/openvpn/server/auth-lockout-policy ]; then read -r attempts seconds < /etc/openvpn/server/auth-lockout-policy || true; fi
+	[[ "$attempts" =~ ^[1-9][0-9]*$ ]] || attempts=5
+	[[ "$seconds" =~ ^[1-9][0-9]*$ ]] || seconds=900
+	minutes=$(( (seconds + 59) / 60 ))
+	echo
+	echo "Authentication lockout policy (applies per client certificate)."
+	echo "Current policy: $attempts failed attempts, then $minutes minute(s) locked."
+	read -rp "Maximum failed attempts [${attempts}] (1-20, b to cancel): " new_attempts
+	[[ "$new_attempts" =~ ^[bB]$ ]] && { echo "Cancelled."; return 0; }
+	[ -n "$new_attempts" ] || new_attempts="$attempts"
+	until [[ "$new_attempts" =~ ^[0-9]+$ && "$new_attempts" -ge 1 && "$new_attempts" -le 20 ]]; do
+		echo "Enter a number from 1 to 20."
+		read -rp "Maximum failed attempts [${attempts}]: " new_attempts
+		[[ "$new_attempts" =~ ^[bB]$ ]] && { echo "Cancelled."; return 0; }
+		[ -n "$new_attempts" ] || new_attempts="$attempts"
+	done
+	read -rp "Lockout duration in minutes [${minutes}] (1-1440, b to cancel): " new_minutes
+	[[ "$new_minutes" =~ ^[bB]$ ]] && { echo "Cancelled."; return 0; }
+	[ -n "$new_minutes" ] || new_minutes="$minutes"
+	until [[ "$new_minutes" =~ ^[0-9]+$ && "$new_minutes" -ge 1 && "$new_minutes" -le 1440 ]]; do
+		echo "Enter a number from 1 to 1440."
+		read -rp "Lockout duration in minutes [${minutes}]: " new_minutes
+		[[ "$new_minutes" =~ ^[bB]$ ]] && { echo "Cancelled."; return 0; }
+		[ -n "$new_minutes" ] || new_minutes="$minutes"
+	done
+	tmp=$(mktemp /etc/openvpn/server/auth-lockout-policy.XXXXXX) || return 1
+	printf '%s %s\n' "$new_attempts" "$((new_minutes * 60))" > "$tmp"
+	chown root:"$group_name" "$tmp"; chmod 640 "$tmp"
+	mv -f "$tmp" /etc/openvpn/server/auth-lockout-policy
+	echo "Authentication lockout policy updated. It affects new authentication attempts."
+}
+
 select_menu_option() {
-	local -a items=("Add a new client" "Export client configuration" "List existing clients" "Revoke a client" "Set per-client simultaneous connection limit" "Manage per-client username/password" "Change OpenVPN port" "Remove OpenVPN" "Exit")
-	if tui_select "OPENVPN MANAGEMENT" "↑/↓ Navigate   Enter Select   Esc Exit" "${items[@]}"; then option=$((MENU_SELECTION + 1)); else option=9; fi
+	local -a main_items=("Client Management" "Server Settings" "Authentication Settings" "Uninstall OpenVPN" "Exit")
+	local -a client_items=("Add a new client" "Export client configuration" "List existing clients" "Revoke a client" "Set per-client simultaneous connection limit" "Back")
+	local -a server_items=("Change OpenVPN port" "Change routing mode" "View server configuration" "Back")
+	local -a auth_items=("Manage per-client username/password" "Configure failed-login lockout" "Back")
+	if ! tui_select "MAIN MENU" "↑/↓ Navigate   Enter Select   Esc Exit" "${main_items[@]}"; then option=9; return; fi
+	case "$MENU_SELECTION" in
+		0)
+			if tui_select "CLIENT MANAGEMENT" "↑/↓ Navigate   Enter Select   Esc Back" "${client_items[@]}"; then
+				case "$MENU_SELECTION" in 0) option=1 ;; 1) option=2 ;; 2) option=3 ;; 3) option=4 ;; 4) option=5 ;; *) option=0 ;; esac
+			else option=0; fi
+			;;
+		1)
+			if tui_select "SERVER SETTINGS" "↑/↓ Navigate   Enter Select   Esc Back" "${server_items[@]}"; then
+				case "$MENU_SELECTION" in 0) option=7 ;; 1) option=10 ;; 2) option=11 ;; *) option=0 ;; esac
+			else option=0; fi
+			;;
+		2)
+			if tui_select "AUTHENTICATION SETTINGS" "↑/↓ Navigate   Enter Select   Esc Back" "${auth_items[@]}"; then
+				case "$MENU_SELECTION" in 0) option=6 ;; 1) option=12 ;; *) option=0 ;; esac
+			else option=0; fi
+			;;
+		3) option=8 ;;
+		4) option=9 ;;
+	esac
 }
 show_clients() {
 	tail -n +2 /etc/openvpn/server/easy-rsa/pki/index.txt | grep "^V" | cut -d '=' -f 2 | nl -s ') '
@@ -2028,6 +2128,7 @@ check_kernel
 check_os
 check_os_ver
 check_tun
+load_installed_settings
 
 if [ "$add_client" = 1 ]; then
 	show_header
@@ -2181,6 +2282,9 @@ else
 			5) set_client_connection_limit ;;
 			6) manage_client_authentication ;;
 			7) change_openvpn_port ;;
+			10) change_routing_mode ;;
+			11) show_server_configuration ;;
+			12) manage_auth_lockout_policy ;;
 			8)
 				confirm_remove_ovpn
 				if [[ "$remove" =~ ^[yY]$ ]]; then
