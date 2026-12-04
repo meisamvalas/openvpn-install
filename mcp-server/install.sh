@@ -15,7 +15,7 @@ command -v curl >/dev/null || command -v wget >/dev/null || { echo "curl or wget
 
 if ! command -v sudo >/dev/null 2>&1 || ! command -v visudo >/dev/null 2>&1; then
   . /etc/os-release
-  case "\${ID:-}" in
+  case "${ID:-}" in
     ubuntu|debian) apt-get update && apt-get install -y sudo ;;
     fedora|rhel|centos|rocky|almalinux|amzn) dnf install -y sudo || yum install -y sudo ;;
     opensuse*|sles) zypper --non-interactive install sudo ;;
