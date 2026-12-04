@@ -1,39 +1,164 @@
 #!/bin/bash
 # Root-owned, allowlisted action bridge for the unprivileged MCP service.
 set -euo pipefail
-ACTION="${1:-}"
-ARG="${2:-}"
+ACTION=""
+ARG=""
+ARG3=""
+[ "$#" -ge 1 ] && ACTION="$1"
+[ "$#" -ge 2 ] && ARG="$2"
+[ "$#" -ge 3 ] && ARG3="$3"
 INSTALLER="/usr/local/bin/openvpn-install.sh"
+OVPN_DIR="/etc/openvpn/server"
 
 valid_name() {
   [[ "$1" =~ ^[A-Za-z0-9_-]{1,64}$ ]]
 }
 
+valid_ipv4() {
+  python3 - "$1" <<'PY'
+import ipaddress, sys
+try:
+    ipaddress.IPv4Address(sys.argv[1])
+except ipaddress.AddressValueError:
+    raise SystemExit(1)
+PY
+}
+
+restart_services() {
+  primary=""
+  tcp=""
+  if systemctl is-active --quiet openvpn-server@server.service; then
+    primary="openvpn-server@server.service"
+  elif systemctl is-active --quiet openvpn@server.service; then
+    primary="openvpn@server.service"
+  elif systemctl cat openvpn-server@server.service >/dev/null 2>&1; then
+    primary="openvpn-server@server.service"
+  elif systemctl cat openvpn@server.service >/dev/null 2>&1; then
+    primary="openvpn@server.service"
+  fi
+  [ -n "$primary" ] || { echo "No supported OpenVPN service unit found." >&2; return 1; }
+  if [ -f "$OVPN_DIR/server-tcp.conf" ]; then
+    if systemctl is-active --quiet openvpn-server@server-tcp.service; then
+      tcp="openvpn-server@server-tcp.service"
+    elif systemctl is-active --quiet openvpn@server-tcp.service; then
+      tcp="openvpn@server-tcp.service"
+    elif [ "$primary" = "openvpn-server@server.service" ] && systemctl cat openvpn-server@server-tcp.service >/dev/null 2>&1; then
+      tcp="openvpn-server@server-tcp.service"
+    elif [ "$primary" = "openvpn@server.service" ] && systemctl cat openvpn@server-tcp.service >/dev/null 2>&1; then
+      tcp="openvpn@server-tcp.service"
+    fi
+  fi
+  systemctl restart "$primary"
+  [ -z "$tcp" ] || systemctl restart "$tcp"
+  printf 'Restarted: %s %s\n' "$primary" "$tcp"
+}
+
 case "$ACTION" in
   add-client)
     valid_name "$ARG" || { echo "Invalid client name." >&2; exit 2; }
-    [[ -x "$INSTALLER" ]] || { echo "OpenVPN installer helper is missing." >&2; exit 3; }
+    [ -x "$INSTALLER" ] || { echo "OpenVPN installer helper is missing." >&2; exit 3; }
     exec "$INSTALLER" --addclient "$ARG"
     ;;
   revoke-client)
     valid_name "$ARG" || { echo "Invalid client name." >&2; exit 2; }
-    [[ -x "$INSTALLER" ]] || { echo "OpenVPN installer helper is missing." >&2; exit 3; }
+    [ -x "$INSTALLER" ] || { echo "OpenVPN installer helper is missing." >&2; exit 3; }
     exec "$INSTALLER" --revokeclient "$ARG" --yes
     ;;
   restart)
-    [[ -f /etc/openvpn/server/server.conf ]] || { echo "OpenVPN is not installed." >&2; exit 3; }
-    [[ -n "$ARG" ]] || { echo "Approved service unit list is required." >&2; exit 2; }
-    IFS=',' read -r -a units <<< "$ARG"
-    (("${#units[@]}" > 0)) || { echo "No service units supplied." >&2; exit 2; }
-    for unit in "${units[@]}"; do
-      case "$unit" in
-        openvpn-server@server.service|openvpn@server.service|openvpn-server@server-tcp.service|openvpn@server-tcp.service) ;;
-        *) echo "Unsupported service unit." >&2; exit 2 ;;
-      esac
-      systemctl cat "$unit" >/dev/null 2>&1 || { echo "Approved service unit is unavailable: $unit" >&2; exit 4; }
+    [ -f "$OVPN_DIR/server.conf" ] || { echo "OpenVPN is not installed." >&2; exit 3; }
+    restart_services
+    ;;
+  set-routing)
+    [ -f "$OVPN_DIR/server.conf" ] || { echo "OpenVPN is not installed." >&2; exit 3; }
+    [[ "$ARG" == "full" || "$ARG" == "split" ]] || { echo "Routing must be full or split." >&2; exit 2; }
+    main_backup="$(mktemp)" || exit 1
+    cp -p "$OVPN_DIR/server.conf" "$main_backup"
+    tcp_backup=""
+    if [ -f "$OVPN_DIR/server-tcp.conf" ]; then
+      tcp_backup="$(mktemp)" || { rm -f "$main_backup"; exit 1; }
+      cp -p "$OVPN_DIR/server-tcp.conf" "$tcp_backup"
+    fi
+    for conf in "$OVPN_DIR/server.conf" "$OVPN_DIR/server-tcp.conf"; do
+      [ -f "$conf" ] || continue
+      sed -i '/^push "redirect-gateway /d' "$conf"
+      if [ "$ARG" = "full" ]; then
+        printf '%s\n' 'push "redirect-gateway def1 ipv6 bypass-dhcp"' >> "$conf"
+      fi
     done
-    for unit in "${units[@]}"; do systemctl restart "$unit"; done
-    printf 'Restarted: %s\n' "${units[*]}"
+    if restart_services; then
+      rm -f "$main_backup" "$tcp_backup"
+      echo "Routing mode set to $ARG."
+    else
+      cp -p "$main_backup" "$OVPN_DIR/server.conf"
+      [ -z "$tcp_backup" ] || cp -p "$tcp_backup" "$OVPN_DIR/server-tcp.conf"
+      restart_services || true
+      rm -f "$main_backup" "$tcp_backup"
+      echo "Restart failed; previous routing configuration was restored." >&2
+      exit 1
+    fi
+    ;;
+  set-dns)
+    [ -f "$OVPN_DIR/server.conf" ] || { echo "OpenVPN is not installed." >&2; exit 3; }
+    valid_ipv4 "$ARG" || { echo "Primary DNS must be a valid IPv4 address." >&2; exit 2; }
+    if [ -n "$ARG3" ]; then
+      valid_ipv4 "$ARG3" || { echo "Secondary DNS must be a valid IPv4 address." >&2; exit 2; }
+      [ "$ARG3" != "$ARG" ] || { echo "DNS addresses must be different." >&2; exit 2; }
+    fi
+    main_backup="$(mktemp)" || exit 1
+    cp -p "$OVPN_DIR/server.conf" "$main_backup"
+    tcp_backup=""
+    if [ -f "$OVPN_DIR/server-tcp.conf" ]; then
+      tcp_backup="$(mktemp)" || { rm -f "$main_backup"; exit 1; }
+      cp -p "$OVPN_DIR/server-tcp.conf" "$tcp_backup"
+    fi
+    for conf in "$OVPN_DIR/server.conf" "$OVPN_DIR/server-tcp.conf"; do
+      [ -f "$conf" ] || continue
+      sed -i '/^push "dhcp-option DNS /d' "$conf"
+      printf 'push "dhcp-option DNS %s"\n' "$ARG" >> "$conf"
+      if [ -n "$ARG3" ]; then printf 'push "dhcp-option DNS %s"\n' "$ARG3" >> "$conf"; fi
+    done
+    if restart_services; then
+      rm -f "$main_backup" "$tcp_backup"
+      echo "Client DNS updated."
+    else
+      cp -p "$main_backup" "$OVPN_DIR/server.conf"
+      [ -z "$tcp_backup" ] || cp -p "$tcp_backup" "$OVPN_DIR/server-tcp.conf"
+      restart_services || true
+      rm -f "$main_backup" "$tcp_backup"
+      echo "Restart failed; previous DNS configuration was restored." >&2
+      exit 1
+    fi
+    ;;
+  set-client-limit)
+    valid_name "$ARG" || { echo "Invalid client name." >&2; exit 2; }
+    [[ "$ARG3" =~ ^[0-9]{1,4}$ ]] || { echo "Limit must be an integer from 1 to 1000." >&2; exit 2; }
+    limit_value=$((10#$ARG3))
+    (( limit_value >= 1 && limit_value <= 1000 )) || { echo "Limit must be an integer from 1 to 1000." >&2; exit 2; }
+    [ -r "$OVPN_DIR/easy-rsa/pki/index.txt" ] && grep -q "^V.*CN=$ARG$" "$OVPN_DIR/easy-rsa/pki/index.txt" || {
+      echo "Client does not have a valid certificate." >&2; exit 3;
+    }
+    if getent group nogroup >/dev/null 2>&1; then CLIENT_GROUP="nogroup"; else CLIENT_GROUP="nobody"; fi
+    limit_dir="$OVPN_DIR/client-limits"
+    install -d -o root -g "$CLIENT_GROUP" -m 0750 "$limit_dir"
+    limit_file="$limit_dir/$ARG"
+    backup="$(mktemp)" || exit 1
+    had_old=0
+    if [ -f "$limit_file" ]; then cp -p "$limit_file" "$backup"; had_old=1; fi
+    tmp="$(mktemp "$limit_file.XXXXXX")" || { rm -f "$backup"; exit 1; }
+    printf '%s\n' "$limit_value" > "$tmp"
+    chown root:"$CLIENT_GROUP" "$tmp"
+    chmod 0640 "$tmp"
+    mv -f "$tmp" "$limit_file"
+    if restart_services; then
+      rm -f "$backup"
+      echo "Connection limit for $ARG set to $limit_value."
+    else
+      if [ "$had_old" -eq 1 ]; then cp -p "$backup" "$limit_file"; else rm -f "$limit_file"; fi
+      restart_services || true
+      rm -f "$backup"
+      echo "Restart failed; previous client limit was restored." >&2
+      exit 1
+    fi
     ;;
   *)
     echo "Unsupported action." >&2
