@@ -1,6 +1,10 @@
 import json
 import os
+import subprocess
+import sys
+import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 from openvpn_manager_mcp import server
 
@@ -36,6 +40,41 @@ class ClientInventoryTests(unittest.TestCase):
         run.return_value.stdout = json.dumps([{"name": "client", "status": "valid", "private_key": "secret"}])
         with self.assertRaises(RuntimeError):
             server._client_records()
+
+
+class ActionWrapperInventoryTests(unittest.TestCase):
+    def test_embedded_parser_reads_tab_delimited_easy_rsa_index(self):
+        wrapper = Path(__file__).parents[1] / "openvpn-mcp-action"
+        source = wrapper.read_text(encoding="utf-8")
+        marker = '    python3 - "$index" <<\\'PY\\'\\n'
+        start = source.index(marker) + len(marker)
+        end = source.index("\\nPY\\n", start)
+        parser = source[start:end]
+
+        rows = (
+            "V\\t20301231235959Z\\t\\t01\\tunknown\\t/CN=valid-client\\n"
+            "R\\t20311231235959Z\\t20250101000000Z\\t02\\tunknown\\t/CN=revoked-client\\n"
+            "E\\t20200101000000Z\\t\\t03\\tunknown\\t/CN=expired-client\\n"
+        )
+        with tempfile.NamedTemporaryFile("w", encoding="utf-8") as index:
+            index.write(rows)
+            index.flush()
+            result = subprocess.run(
+                [sys.executable, "-c", parser, index.name],
+                check=True, capture_output=True, text=True,
+            )
+
+        records = json.loads(result.stdout)
+        self.assertEqual(
+            [(row["name"], row["status"]) for row in records],
+            [
+                ("valid-client", "valid"),
+                ("revoked-client", "revoked"),
+                ("expired-client", "expired"),
+            ],
+        )
+        self.assertEqual(records[0]["expires"], "20301231235959Z")
+
 
 class ProposalTests(unittest.TestCase):
     def setUp(self):
