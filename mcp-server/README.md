@@ -1,86 +1,80 @@
 # OpenVPN Personal Manager MCP
 
-Approval-gated MCP server for inspecting the OpenVPN Personal Manager VPS and maintaining the pinned development branch.
+An optional MCP control plane installed **on the same VPS as OpenVPN**. GitHub is the development home of this project; the running MCP service manages the local OpenVPN installation and does not expose GitHub maintenance tools.
 
-## Safety model
+## Capabilities
 
-- VPS access is read-only in this initial release.
-- SSH connects only to a configured SSH alias. No caller-supplied shell command, password, or private-key content is accepted.
-- GitHub access is pinned to meisamvalas/openvpn-install and feature/personal-openvpn-manager. No operation targets master, merges branches, or force-pushes.
-- GitHub writes are disabled unless OPENVPN_MCP_ENABLE_GITHUB_WRITES=true is explicitly set by the server administrator. When enabled, writes require a prepare call and a separate approval call with the exact one-time phrase. Approval re-fetches the file and compares its blob SHA; stale proposals are rejected. The phrase is not proof of human identity: configure the MCP client to require human confirmation for every write-tool invocation.
-- Approval plans expire after ten minutes and are held in process memory.
-- Never expose private keys, .ovpn profiles, passwords, Easy-RSA PKI material, or other secrets to the model.
+- Local VPS diagnostics, OpenVPN service status, safe server configuration summary, and client certificate inventory.
+- Approval-gated actions: add a client, revoke a client, and restart OpenVPN.
+- No arbitrary shell command execution. The only privileged operations go through the root-owned `openvpn-mcp-action` allowlist wrapper.
+- Client private keys, `.ovpn` profiles, passwords, Easy-RSA private material, and credential databases are never returned by MCP tools.
+- Remote transport uses Streamable HTTP with a bearer token. The installer configures Caddy for automatic HTTPS and binds the MCP application to loopback only.
 
-Review the complete proposed content/diff before approving it. An approval phrase is an authorization gate, not a substitute for review.
+## Install on the OpenVPN VPS
 
-## Requirements
+The main OpenVPN installer offers optional MCP installation after OpenVPN setup and adds an MCP option to the manager menu. Alternatively, after cloning/downloading the project:
 
-- Python 3.10+
-- SSH client and a verified SSH config entry for the VPS
-- Fine-grained GitHub token with Contents read/write permission for this repository. Read-only use requires only Contents: read.
-- Store credentials in the MCP host's secret manager/environment, never in this repository.
+    sudo bash mcp-server/install.sh mcp.example.com
 
-## Install
+Create an A record for the chosen hostname pointing to this VPS first. The installer supports Debian/Ubuntu Caddy installation automatically; on other distributions, install Caddy first. Ports 80 and 443 must be reachable for automatic TLS certificate issuance.
 
-From the repository root:
+The installer:
+1. Downloads the pinned feature branch source.
+2. Creates a dedicated `openvpn-mcp` system account and Python virtual environment.
+3. Installs a systemd service bound to `127.0.0.1:8765`.
+4. Configures Caddy as the HTTPS reverse proxy.
+5. Generates a high-entropy bearer token and displays it once.
+6. Installs a root-owned allowlisted action wrapper and a narrow sudoers entry.
+
+## Connect from ChatGPT
+
+Use the custom MCP server connection flow available to your ChatGPT account/workspace:
+- Endpoint: `https://YOUR_HOSTNAME/mcp`
+- Authentication: Bearer token (the token printed at installation)
+
+ChatGPT custom MCP connection availability and authentication choices depend on account/workspace policy. If the connection UI requires OAuth rather than bearer-token/API-key authentication, this release does not implement an OAuth authorization server; do not expose the endpoint without an authentication method supported by your client. See OpenAI's current custom MCP connection documentation.
+
+## Permission model
+
+`OPENVPN_MCP_ENABLE_VPS_WRITES=false` is the default. Read-only tools work immediately. After deciding to enable changes, edit `/etc/openvpn-manager-mcp.env` and set:
+
+    OPENVPN_MCP_ENABLE_VPS_WRITES=true
+
+Then restart the service. Each write still requires a separate proposal and an exact, short-lived approval phrase. Configure the MCP client to require human confirmation for every write-capable tool invocation; the phrase is not a substitute for client-side confirmation.
+
+Supported approved actions in this release:
+
+| Action | Effect |
+| --- | --- |
+| `add_client` | Creates a certificate and server-side profile; profile contents are not returned to AI |
+| `revoke_client` | Revokes a valid client certificate, regenerates CRL and removes its server-side profile |
+| `restart_service` | Restarts detected OpenVPN unit(s), interrupting active sessions |
+
+Port, DNS, routing, authentication policy, firewall and uninstall changes are intentionally not exposed as MCP actions in this first remote-control release. They remain available through the existing interactive OpenVPN manager. Additional actions should be added with their own validation, impact preview, backup/rollback and verification.
+
+## Useful commands
+
+    sudo systemctl status openvpn-manager-mcp
+    sudo journalctl -u openvpn-manager-mcp -n 100 --no-pager
+    sudo systemctl restart openvpn-manager-mcp
+    sudo systemctl status caddy
+    sudo cat /etc/openvpn-manager-mcp.env
+
+Never share the bearer token, private keys, client profiles or credential files.
+
+## Local stdio development
 
     python3 -m venv .venv
     . .venv/bin/activate
-    python -m pip install --upgrade pip
     python -m pip install -e ./mcp-server
-
-Configure secrets in the MCP host environment:
-
-    export GITHUB_TOKEN="YOUR_FINE_GRAINED_GITHUB_TOKEN"
-    export OPENVPN_MCP_SSH_TARGET="my-openvpn-vps"
-    # Enable only after configuring human approval for write tools in the MCP client:
-    export OPENVPN_MCP_ENABLE_GITHUB_WRITES="true"
-
-Example SSH config alias:
-
-    Host my-openvpn-vps
-        HostName YOUR_VPS_ADDRESS
-        User YOUR_LIMITED_USER
-        IdentityFile ~/.ssh/openvpn_mcp_ed25519
-        IdentitiesOnly yes
-        StrictHostKeyChecking yes
-
-Prefer a dedicated non-root SSH account. Ensure the SSH host key is verified before use. The diagnostic collector uses read-only commands.
-
-## MCP client configuration
-
-Example stdio configuration; inject the token from a secret manager rather than committing it:
-
-    {
-      "mcpServers": {
-        "openvpn-personal-manager": {
-          "command": "/absolute/path/to/repository/.venv/bin/openvpn-manager-mcp",
-          "args": [],
-          "env": {
-            "GITHUB_TOKEN": "INJECT_FROM_SECRET_MANAGER",
-            "OPENVPN_MCP_SSH_TARGET": "my-openvpn-vps",
-            "OPENVPN_MCP_ENABLE_GITHUB_WRITES": "false"
-          }
-        }
-      }
-    }
-
-## Tools
-
-| Tool | Access | Purpose |
-| --- | --- | --- |
-| vps_diagnostics | Read-only | Host, resources, OpenVPN units, listeners, addresses, routes, policy rules, firewalld, iptables NAT and recent logs |
-| github_branch_status | Read-only | Pinned branch head |
-| github_read_file | Read-only | Read project files from the pinned feature branch |
-| github_propose_file_update | Prepare only | Stage a file replacement and return an expiring approval phrase |
-| github_approve_file_update | Explicit write | Re-fetch, reject stale SHA, then update only the pinned feature branch |
-
-## Limitations in v0.1
-
-This release intentionally does not execute VPS repairs, change routing/firewall rules, restart services, install packages, or run arbitrary shell commands. Those operations require action-specific impact previews, rollback plans, and explicit approval. This protects existing GRE and Backhaul connectivity while the diagnostic layer is validated.
-
-## Run
-
     openvpn-manager-mcp
 
-The server communicates over MCP stdio. Keep stdout reserved for MCP protocol messages.
+By default the executable uses stdio. Set `OPENVPN_MCP_TRANSPORT=streamable-http` and a 32+ character `OPENVPN_MCP_BEARER_TOKEN` to run the authenticated HTTP service manually.
+
+## Security notes
+
+- The HTTP service must only be exposed through HTTPS. The installer binds it to loopback and uses Caddy.
+- Keep the bearer token secret and rotate it by replacing `OPENVPN_MCP_BEARER_TOKEN` in the root-owned environment file, then restarting the service.
+- The service runs unprivileged. Its only sudo permission is the fixed root-owned action wrapper.
+- Approval plans expire after five minutes and are held in memory; service restart invalidates pending plans.
+- This is not a substitute for VPS backups. Test write actions on a disposable VPS before production use.
