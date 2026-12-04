@@ -421,7 +421,7 @@ ipv4_to_int() {
 cidr_info() {
 	local cidr="$1" address prefix value mask start end
 	[[ "$cidr" =~ ^([0-9]{1,3}[.]){3}[0-9]{1,3}/([0-9]{1,2})$ ]] || return 1
-	address="\${cidr%/*}"; prefix="\${cidr##*/}"
+	address="${cidr%/*}"; prefix="${cidr##*/}"
 	[[ "$prefix" =~ ^[0-9]+$ ]] && (( prefix >= 16 && prefix <= 29 )) || return 1
 	value=$(ipv4_to_int "$address") || return 1
 	mask=$(( (0xFFFFFFFF << (32 - prefix)) & 0xFFFFFFFF ))
@@ -1314,7 +1314,7 @@ manage_client_authentication() {
 	fi
 	read -rsp "Password (minimum 12 characters; b to cancel): " password; echo
 	[[ "$password" =~ ^[bB]$ ]] && { unset password; echo "Cancelled. No changes were made."; return 0; }
-	until [ "\${#password}" -ge 12 ]; do
+	until [ "${#password}" -ge 12 ]; do
 		echo "Use at least 12 characters."
 		read -rsp "Password (minimum 12 characters; b to cancel): " password; echo
 		[[ "$password" =~ ^[bB]$ ]] && { unset password; echo "Cancelled. No changes were made."; return 0; }
@@ -1401,7 +1401,7 @@ crl-verify crl.pem" >> "$OVPN_CONF"
 		sed -i \
 			-e 's/^proto udp$/proto tcp-server/' \
 			-e 's/^dev tun$/dev tun1/' \
-			-e "s/^server \${vpn_network} \${vpn_netmask}$/server \${tcp_network} \${tcp_netmask}/" \
+			-e "s/^server ${vpn_network} ${vpn_netmask}$/server ${tcp_network} ${tcp_netmask}/" \
 			-e 's/^ifconfig-pool-persist ipp\.txt$/ifconfig-pool-persist ipp-tcp.txt/' \
 			-e '/^explicit-exit-notify$/d' \
 			-e '/^push "ifconfig-ipv6 /d' \
