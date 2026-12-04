@@ -1,44 +1,26 @@
-[English](clients.md) | [简体中文](clients-zh.md) | [繁體中文](clients-zh-Hant.md) | [Русский](clients-ru.md)
+# OpenVPN Personal Manager — Client Guide
 
-# Configure OpenVPN Clients
+OpenVPN clients are available for [Windows, macOS, iOS, Android, and Linux](https://openvpn.net/vpn-client/). macOS users may also use [Tunnelblick](https://tunnelblick.net).
 
-[OpenVPN clients](https://openvpn.net/vpn-client/) are available for Windows, macOS, iOS, Android and Linux. macOS users can also use [Tunnelblick](https://tunnelblick.net).
+## Import a profile
 
-To add a VPN connection, first securely transfer the generated `.ovpn` file to your device, then open the OpenVPN App and import the VPN profile.
+1. Create a client from the server's OpenVPN Personal Manager menu (option 1).
+2. Transfer the generated `.ovpn` file to the device using a secure channel.
+3. Import the profile into your OpenVPN client application.
+4. If username/password authentication is enabled for that client, enter the separate credentials when prompted.
 
-To manage OpenVPN clients, run the install script again: `sudo bash openvpn.sh`.
+An `.ovpn` file contains private key material. Treat it as a password: do not email it in plain text, publish it, or store it in an unprotected location.
 
-Read [:book: VPN book](vpn-book.md) to learn step-by-step instructions to configure and manage OpenVPN clients.
+## Manage clients
 
-<details>
-<summary>
-View usage information for the OpenVPN script.
-</summary>
+Run the script again as root: `sudo bash openvpn-install.sh`. The interactive menu supports adding clients, exporting profiles, listing clients, revoking certificates, setting per-client simultaneous connection limits, managing optional username/password authentication, changing the server port, and uninstalling OpenVPN.
 
-```
-Usage: bash openvpn.sh [options]
+When a server port is changed, existing client profiles do not update automatically. Re-export each profile so it contains the new endpoint.
 
-Options:
+## Command-line options
 
-  --addclient [client name]      add a new client
-  --exportclient [client name]   export configuration for an existing client
-  --listclients                  list the names of existing clients
-  --revokeclient [client name]   revoke an existing client
-  --uninstall                    remove OpenVPN and delete all configuration
-  -y, --yes                      assume "yes" as answer to prompts when revoking a client or removing OpenVPN
-  -h, --help                     show this help message and exit
+Run `sudo bash openvpn-install.sh --help` for the authoritative options supported by the installed script. Current client-related options include `--addclient`, `--exportclient`, `--listclients`, and `--revokeclient`; uninstall is available through `--uninstall`.
 
-Install options (optional):
+## Related documentation
 
-  --auto                         auto install OpenVPN using default or custom options
-  --listenaddr [IPv4 address]    IPv4 address that OpenVPN should listen on for requests
-  --serveraddr [DNS name or IP]  server address, must be a fully qualified domain name (FQDN) or an IPv4 address
-  --proto [TCP or UDP]           protocol for OpenVPN (TCP or UDP, default: UDP)
-  --port [number]                port for OpenVPN (1-65535, default: 1194)
-  --clientname [client name]     name for the first OpenVPN client (default: client)
-  --dns1 [DNS server IP]         primary DNS server for clients (default: Google Public DNS)
-  --dns2 [DNS server IP]         secondary DNS server for clients
-
-To customize options, you may also run this script without arguments.
-```
-</details>
+See [the main README](../README.md) for installation, protocol, firewall, security, and validation notes. The general [VPN guide](vpn-book.md) provides additional client setup background.
