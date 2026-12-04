@@ -42,7 +42,7 @@ The configuration uses the official `sample_mcp_stdio_local` profile and starts 
 
 ## Connect from ChatGPT
 
-In ChatGPT web, open Plugins / Apps and choose **Add custom MCP server**. Select **Tunnel**, then choose the tunnel you created or enter its ID. Review the risk warning and create the connection. The target ChatGPT workspace must have permission to create and use custom MCP servers; availability depends on the plan and workspace policy. OpenAI currently documents custom MCP connections for Business and Enterprise/Edu workspaces.
+In ChatGPT web, open Plugins / Apps and choose **Add custom MCP server**. Select **Tunnel**, then choose the tunnel you created or enter its ID. Review the risk warning and create the connection. The target ChatGPT workspace must have permission to create and use custom MCP servers; availability depends on the plan and workspace policy. OpenAI currently documents full read/write custom MCP support for Business and Enterprise/Edu workspaces. Pro can connect custom MCP servers with read/fetch permissions only; Free does not have custom MCP connections in ChatGPT web. Business workspace admins/owners and authorized Enterprise/Edu members must also have the required workspace permissions.
 
 The connection is not complete until ChatGPT discovers the tools and successfully calls a read-only tool such as `openvpn_server_status`.
 
