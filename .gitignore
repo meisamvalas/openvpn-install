@@ -19,3 +19,9 @@ client-limits/
 .DS_Store
 .idea/
 .vscode/
+
+# Python MCP development artifacts
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
