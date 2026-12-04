@@ -1058,6 +1058,1948 @@ create_dns_config() {
 	esac
 }
 
+
+client_auth_enabled() {
+	[ -f /etc/openvpn/server/client-auth.db ] &&
+	awk -F '\t' -v cn="$1" '$1 == cn { found=1 } END { exit !found }' /etc/openvpn/server/client-auth.db
+}
+ensure_client_control_scripts() {
+	local base="/etc/openvpn/server"
+	mkdir -p "$base/client-limit-state" "$base/client-limits"
+	chown root:"$group_name" "$base/client-limit-state" "$base/client-limits"
+	chmod 770 "$base/client-limit-state" "$base/client-limits"
+	cat > "$base/client-auth-verify.sh" <<'AUTH_EOF'
+#!/bin/bash
+set -eu
+db="/etc/openvpn/server/client-auth.db"
+cn="\${common_name:-}"
+[ -n "$cn" ] && [ -r "$db" ] && [ -r "$1" ] || exit 1
+username=$(sed -n '1p' "$1")
+password=$(sed -n '2p' "$1")
+record=$(awk -F '\t' -v cn="$cn" '$1 == cn { print $2 "\t" $3; exit }' "$db")
+[ -n "$record" ] || exit 1
+IFS="$(printf '\t')" read -r expected_user expected_hash <<EOF
+$record
+EOF
+[ "$username" = "$expected_user" ] || exit 1
+salt=$(printf '%s' "$expected_hash" | cut -d '
+	# Generate server.conf
+	echo "local $ip
+port $port
+proto $protocol
+dev tun
+ca ca.crt
+cert server.crt
+key server.key
+dh dh.pem
+auth SHA256
+tls-crypt tc.key
+topology subnet
+server 10.8.0.0 255.255.255.0" > "$OVPN_CONF"
+	# IPv6
+	if [[ -z "$ip6" ]]; then
+		echo 'push "block-ipv6"' >> "$OVPN_CONF"
+		echo 'push "ifconfig-ipv6 fddd:1194:1194:1194::2/64 fddd:1194:1194:1194::1"' >> "$OVPN_CONF"
+	else
+		echo 'server-ipv6 fddd:1194:1194:1194::/64' >> "$OVPN_CONF"
+	fi
+	echo 'push "redirect-gateway def1 ipv6 bypass-dhcp"' >> "$OVPN_CONF"
+	echo 'ifconfig-pool-persist ipp.txt' >> "$OVPN_CONF"
+	create_dns_config
+	echo 'push "block-outside-dns"' >> "$OVPN_CONF"
+	echo "keepalive 10 120
+cipher AES-128-GCM
+user nobody
+group $group_name
+persist-key
+persist-tun
+verb 3
+crl-verify crl.pem" >> "$OVPN_CONF"
+	if [[ "$protocol" = "udp" ]]; then
+		echo "explicit-exit-notify" >> "$OVPN_CONF"
+	fi
+	ensure_client_control_scripts
+}
+
+get_export_dir() {
+	export_to_home_dir=0
+	export_dir=~/
+	if [ -n "$SUDO_USER" ] && getent group "$SUDO_USER" >/dev/null 2>&1; then
+		user_home_dir=$(getent passwd "$SUDO_USER" 2>/dev/null | cut -d: -f6)
+		if [ -d "$user_home_dir" ] && [ "$user_home_dir" != "/" ]; then
+			export_dir="$user_home_dir/"
+			export_to_home_dir=1
+		fi
+	fi
+}
+
+new_client() {
+	get_export_dir
+	# Generates the custom client.ovpn
+	{
+	cat /etc/openvpn/server/client-common.txt
+	if client_auth_enabled "$client"; then echo "auth-user-pass"; fi
+	echo "<ca>"
+	cat /etc/openvpn/server/easy-rsa/pki/ca.crt
+	echo "</ca>"
+	echo "<cert>"
+	sed -ne '/BEGIN CERTIFICATE/,$ p' /etc/openvpn/server/easy-rsa/pki/issued/"$client".crt
+	echo "</cert>"
+	echo "<key>"
+	cat /etc/openvpn/server/easy-rsa/pki/private/"$client".key
+	echo "</key>"
+	echo "<tls-crypt>"
+	sed -ne '/BEGIN OpenVPN Static key/,$ p' /etc/openvpn/server/tc.key
+	echo "</tls-crypt>"
+	} > "$export_dir$client".ovpn
+	if [ "$export_to_home_dir" = 1 ]; then
+		chown "$SUDO_USER:$SUDO_USER" "$export_dir$client".ovpn
+	fi
+	chmod 600 "$export_dir$client".ovpn
+}
+
+update_sysctl() {
+	mkdir -p /etc/sysctl.d
+	conf_fwd="/etc/sysctl.d/99-openvpn-forward.conf"
+	conf_opt="/etc/sysctl.d/99-openvpn-optimize.conf"
+	# Enable net.ipv4.ip_forward for the system
+	echo 'net.ipv4.ip_forward=1' > "$conf_fwd"
+	if [[ -n "$ip6" ]]; then
+		# Enable net.ipv6.conf.all.forwarding for the system
+		echo "net.ipv6.conf.all.forwarding=1" >> "$conf_fwd"
+	fi
+	# Optimize sysctl settings such as TCP buffer sizes
+	base_url="https://github.com/hwdsl2/vpn-extras/releases/download/v1.0.0"
+	conf_url="$base_url/sysctl-ovpn-$os"
+	[ "$auto" != 0 ] && conf_url="${conf_url}-auto"
+	wget -t 3 -T 30 -q -O "$conf_opt" "$conf_url" 2>/dev/null \
+		|| curl -m 30 -fsL "$conf_url" -o "$conf_opt" 2>/dev/null \
+		|| { /bin/rm -f "$conf_opt"; touch "$conf_opt"; }
+	# Enable TCP BBR congestion control if kernel version >= 4.20
+	if modprobe -q tcp_bbr \
+		&& printf '%s\n%s' "4.20" "$(uname -r)" | sort -C -V \
+		&& [ -f /proc/sys/net/ipv4/tcp_congestion_control ]; then
+cat >> "$conf_opt" <<'EOF'
+net.core.default_qdisc = fq
+net.ipv4.tcp_congestion_control = bbr
+EOF
+	fi
+	# Apply sysctl settings
+	sysctl -e -q -p "$conf_fwd"
+	sysctl -e -q -p "$conf_opt"
+}
+
+update_rclocal() {
+	ipt_cmd="systemctl restart openvpn-iptables.service"
+	if ! grep -qs "$ipt_cmd" /etc/rc.local; then
+		if [ ! -f /etc/rc.local ]; then
+			echo '#!/bin/sh' > /etc/rc.local
+		else
+			if [ "$os" = "ubuntu" ] || [ "$os" = "debian" ]; then
+				sed --follow-symlinks -i '/^exit 0/d' /etc/rc.local
+			fi
+		fi
+cat >> /etc/rc.local <<EOF
+
+$ipt_cmd
+EOF
+		if [ "$os" = "ubuntu" ] || [ "$os" = "debian" ]; then
+			echo "exit 0" >> /etc/rc.local
+		fi
+		chmod +x /etc/rc.local
+	fi
+}
+
+update_selinux() {
+	# If SELinux is enabled and a custom port was selected, we need this
+	if sestatus 2>/dev/null | grep "Current mode" | grep -q "enforcing" && [[ "$port" != 1194 ]]; then
+		# Install semanage if not already present
+		if ! hash semanage 2>/dev/null; then
+			if [[ "$os_version" -eq 7 ]]; then
+				# Centos 7
+				(
+					set -x
+					yum -y -q install policycoreutils-python >/dev/null
+				) || exiterr3
+			else
+				# CentOS 8/9/10, RHEL, Fedora or Amazon Linux 2023
+				(
+					set -x
+					dnf install -y policycoreutils-python-utils >/dev/null
+				) || exiterr5
+			fi
+		fi
+		semanage port -a -t openvpn_port_t -p "$protocol" "$port"
+	fi
+}
+
+create_client_common() {
+	# If the server is behind NAT, use the correct IP address
+	[[ -n "$public_ip" ]] && ip="$public_ip"
+	# client-common.txt is created so we have a template to add further users later
+	echo "client
+dev tun
+proto $protocol
+remote $ip $port
+resolv-retry infinite
+nobind
+persist-key
+persist-tun
+remote-cert-tls server
+auth SHA256
+cipher AES-128-GCM
+ignore-unknown-option block-outside-dns block-ipv6
+verb 3" > /etc/openvpn/server/client-common.txt
+}
+
+start_openvpn_service() {
+	if [ "$os" != "openSUSE" ]; then
+		(
+			set -x
+			systemctl enable --now openvpn-server@server.service >/dev/null 2>&1
+		)
+	else
+		ln -s /etc/openvpn/server/* /etc/openvpn >/dev/null 2>&1
+		(
+			set -x
+			systemctl enable --now openvpn@server.service >/dev/null 2>&1
+		)
+	fi
+}
+
+finish_setup() {
+	echo
+	echo "Finished!"
+	echo
+	echo "The client configuration is available in: $export_dir$client.ovpn"
+	echo "New clients can be added by running this script again."
+}
+
+select_menu_option() {
+	echo
+	echo "OpenVPN is already installed."
+	echo
+	echo "Select an option:"
+	echo "   1) Add a new client"
+	echo "   2) Export config for an existing client"
+	echo "   3) List existing clients"
+	echo "   4) Revoke an existing client"
+	echo "   5) Remove OpenVPN"
+	echo "   6) Exit"
+	echo "   7) Change OpenVPN port"
+	echo "   8) Set per-client simultaneous connection limit"
+	echo "   9) Manage per-client username/password"
+	read -rp "Option: " option
+	until [[ "$option" =~ ^[1-9]$ ]]; do
+		echo "$option: invalid selection."
+		read -rp "Option: " option
+	done
+}
+
+show_clients() {
+	tail -n +2 /etc/openvpn/server/easy-rsa/pki/index.txt | grep "^V" | cut -d '=' -f 2 | nl -s ') '
+}
+
+enter_client_name() {
+	echo
+	echo "Provide a name for the client:"
+	read -rp "Name: " unsanitized_client
+	[ -z "$unsanitized_client" ] && abort_and_exit
+	set_client_name
+	while [[ -z "$client" || -e /etc/openvpn/server/easy-rsa/pki/issued/"$client".crt ]]; do
+		if [ -z "$client" ]; then
+			echo "Invalid client name. Use one word only, no special characters except '-' and '_'."
+		else
+			echo "$client: invalid name. Client already exists."
+		fi
+		read -rp "Name: " unsanitized_client
+		[ -z "$unsanitized_client" ] && abort_and_exit
+		set_client_name
+	done
+}
+
+build_client_config() {
+	cd /etc/openvpn/server/easy-rsa/ || exit 1
+	(
+		set -x
+		./easyrsa --batch --days=3650 build-client-full "$client" nopass >/dev/null 2>&1
+	)
+}
+
+print_client_action() {
+	echo
+	echo "$client $1. Configuration available in: $export_dir$client.ovpn"
+}
+
+print_check_clients() {
+	echo
+	echo "Checking for existing client(s)..."
+}
+
+check_clients() {
+	num_of_clients=$(tail -n +2 /etc/openvpn/server/easy-rsa/pki/index.txt | grep -c "^V")
+	if [[ "$num_of_clients" = 0 ]]; then
+		echo
+		echo "There are no existing clients!"
+		exit 1
+	fi
+}
+
+print_client_total() {
+	if [ "$num_of_clients" = 1 ]; then
+		printf '\n%s\n' "Total: 1 client"
+	elif [ -n "$num_of_clients" ]; then
+		printf '\n%s\n' "Total: $num_of_clients clients"
+	fi
+}
+
+select_client_to() {
+	echo
+	echo "Select the client to $1:"
+	show_clients
+	read -rp "Client: " client_num
+	[ -z "$client_num" ] && abort_and_exit
+	until [[ "$client_num" =~ ^[0-9]+$ && "$client_num" -le "$num_of_clients" ]]; do
+		echo "$client_num: invalid selection."
+		read -rp "Client: " client_num
+		[ -z "$client_num" ] && abort_and_exit
+	done
+	client=$(tail -n +2 /etc/openvpn/server/easy-rsa/pki/index.txt | grep "^V" | cut -d '=' -f 2 | sed -n "$client_num"p)
+}
+
+confirm_revoke_client() {
+	if [ "$assume_yes" != 1 ]; then
+		echo
+		read -rp "Confirm $client revocation? [y/N]: " revoke
+		until [[ "$revoke" =~ ^[yYnN]*$ ]]; do
+			echo "$revoke: invalid selection."
+			read -rp "Confirm $client revocation? [y/N]: " revoke
+		done
+	else
+		revoke=y
+	fi
+}
+
+print_revoke_client() {
+	echo
+	echo "Revoking $client..."
+}
+
+remove_client_conf() {
+	get_export_dir
+	ovpn_file="$export_dir$client.ovpn"
+	if [ -f "$ovpn_file" ]; then
+		echo "Removing $ovpn_file..."
+		rm -f "$ovpn_file"
+	fi
+}
+
+revoke_client_ovpn() {
+	cd /etc/openvpn/server/easy-rsa/ || exit 1
+	(
+		set -x
+		./easyrsa --batch revoke "$client" >/dev/null 2>&1
+		./easyrsa --batch --days=3650 gen-crl >/dev/null 2>&1
+	)
+	rm -f /etc/openvpn/server/crl.pem
+	rm -f /etc/openvpn/server/easy-rsa/pki/reqs/"$client".req
+	rm -f /etc/openvpn/server/easy-rsa/pki/private/"$client".key
+	if [ -f /etc/openvpn/server/client-auth.db ]; then
+		local tmp
+		tmp=$(mktemp); awk -F '\t' -v cn="$client" '$1 != cn' /etc/openvpn/server/client-auth.db > "$tmp"
+		cat "$tmp" > /etc/openvpn/server/client-auth.db; rm -f "$tmp"
+	fi
+	rm -f /etc/openvpn/server/client-limits/"$client"
+	cp /etc/openvpn/server/easy-rsa/pki/crl.pem /etc/openvpn/server/crl.pem
+	# CRL is read with each client connection, when OpenVPN is dropped to nobody
+	chown nobody:"$group_name" /etc/openvpn/server/crl.pem
+	remove_client_conf
+}
+
+print_client_revoked() {
+	echo
+	echo "$client revoked!"
+}
+
+print_client_revocation_aborted() {
+	echo
+	echo "$client revocation aborted!"
+}
+
+confirm_remove_ovpn() {
+	if [ "$assume_yes" != 1 ]; then
+		echo
+		read -rp "Confirm OpenVPN removal? [y/N]: " remove
+		until [[ "$remove" =~ ^[yYnN]*$ ]]; do
+			echo "$remove: invalid selection."
+			read -rp "Confirm OpenVPN removal? [y/N]: " remove
+		done
+	else
+		remove=y
+	fi
+}
+
+print_remove_ovpn() {
+	echo
+	echo "Removing OpenVPN, please wait..."
+}
+
+disable_ovpn_service() {
+	if [ "$os" != "openSUSE" ]; then
+		systemctl disable --now openvpn-server@server.service
+	else
+		systemctl disable --now openvpn@server.service
+	fi
+	rm -f /etc/systemd/system/openvpn-server@server.service.d/disable-limitnproc.conf
+}
+
+remove_sysctl_rules() {
+	rm -f /etc/sysctl.d/99-openvpn-forward.conf /etc/sysctl.d/99-openvpn-optimize.conf
+	if [ ! -f /usr/bin/wg-quick ] && [ ! -f /usr/sbin/ipsec ] \
+		&& [ ! -f /usr/local/sbin/ipsec ]; then
+		echo 0 > /proc/sys/net/ipv4/ip_forward
+		echo 0 > /proc/sys/net/ipv6/conf/all/forwarding
+	fi
+}
+
+remove_rclocal_rules() {
+	ipt_cmd="systemctl restart openvpn-iptables.service"
+	if grep -qs "$ipt_cmd" /etc/rc.local; then
+		sed --follow-symlinks -i "/^$ipt_cmd/d" /etc/rc.local
+	fi
+}
+
+print_ovpn_removed() {
+	echo
+	echo "OpenVPN removed!"
+}
+
+print_ovpn_removal_aborted() {
+	echo
+	echo "OpenVPN removal aborted!"
+}
+
+ovpnsetup() {
+
+export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+
+check_root
+check_shell
+check_kernel
+check_os
+check_os_ver
+check_tun
+
+OVPN_CONF="/etc/openvpn/server/server.conf"
+
+auto=0
+assume_yes=0
+add_client=0
+export_client=0
+list_clients=0
+revoke_client=0
+remove_ovpn=0
+public_ip=""
+listen_addr=""
+server_addr=""
+server_proto=""
+server_port=""
+first_client_name=""
+unsanitized_client=""
+client=""
+dns=""
+dns1=""
+dns2=""
+
+parse_args "$@"
+check_args
+
+if [ "$add_client" = 1 ]; then
+	show_header
+	echo
+	build_client_config
+	new_client
+	print_client_action added
+	exit 0
+fi
+
+if [ "$export_client" = 1 ]; then
+	show_header
+	new_client
+	print_client_action exported
+	exit 0
+fi
+
+if [ "$list_clients" = 1 ]; then
+	show_header
+	print_check_clients
+	check_clients
+	echo
+	show_clients
+	print_client_total
+	exit 0
+fi
+
+if [ "$revoke_client" = 1 ]; then
+	show_header
+	confirm_revoke_client
+	if [[ "$revoke" =~ ^[yY]$ ]]; then
+		print_revoke_client
+		revoke_client_ovpn
+		print_client_revoked
+		exit 0
+	else
+		print_client_revocation_aborted
+		exit 1
+	fi
+fi
+
+if [ "$remove_ovpn" = 1 ]; then
+	show_header
+	confirm_remove_ovpn
+	if [[ "$remove" =~ ^[yY]$ ]]; then
+		print_remove_ovpn
+		remove_firewall_rules
+		disable_ovpn_service
+		remove_sysctl_rules
+		remove_rclocal_rules
+		remove_pkgs
+		print_ovpn_removed
+		exit 0
+	else
+		print_ovpn_removal_aborted
+		exit 1
+	fi
+fi
+
+if [[ ! -e "$OVPN_CONF" ]]; then
+	check_nftables
+	install_wget
+	install_iproute
+	show_welcome
+	if [ "$auto" = 0 ]; then
+		enter_server_address
+	else
+		if [ -n "$listen_addr" ]; then
+			ip="$listen_addr"
+		else
+			detect_ip
+		fi
+		if [ -n "$server_addr" ]; then
+			public_ip="$server_addr"
+		else
+			check_nat_ip
+		fi
+	fi
+	show_config
+	detect_ipv6
+	select_protocol
+	select_port
+	if [ "$auto" = 0 ]; then
+		select_dns
+	fi
+	enter_first_client_name
+	show_setup_ready
+	check_firewall
+	confirm_setup
+	show_start_setup
+	disable_limitnproc
+	install_pkgs
+	install_easyrsa
+	create_pki_and_certs
+	create_server_config
+	update_sysctl
+	create_firewall_rules
+	if [ "$os" != "openSUSE" ]; then
+		update_rclocal
+	fi
+	update_selinux
+	create_client_common
+	start_openvpn_service
+	new_client
+	if [ "$auto" != 0 ] && check_dns_name "$server_addr"; then
+		show_dns_name_note "$server_addr"
+	fi
+	finish_setup
+else
+	show_header
+	select_menu_option
+	case "$option" in
+		1)
+			enter_client_name
+			build_client_config
+			new_client
+			print_client_action added
+			exit 0
+		;;
+		2)
+			check_clients
+			select_client_to export
+			new_client
+			print_client_action exported
+			exit 0
+		;;
+		3)
+			print_check_clients
+			check_clients
+			echo
+			show_clients
+			print_client_total
+			exit 0
+		;;
+		4)
+			check_clients
+			select_client_to revoke
+			confirm_revoke_client
+			if [[ "$revoke" =~ ^[yY]$ ]]; then
+				print_revoke_client
+				revoke_client_ovpn
+				print_client_revoked
+				exit 0
+			else
+				print_client_revocation_aborted
+				exit 1
+			fi
+		;;
+		5)
+			confirm_remove_ovpn
+			if [[ "$remove" =~ ^[yY]$ ]]; then
+				print_remove_ovpn
+				remove_firewall_rules
+				disable_ovpn_service
+				remove_sysctl_rules
+				remove_rclocal_rules
+				remove_pkgs
+				print_ovpn_removed
+				exit 0
+			else
+				print_ovpn_removal_aborted
+				exit 1
+			fi
+		;;
+		6)
+			exit 0
+		;;
+	esac
+fi
+}
+
+## Defer setup until we have the complete script
+ovpnsetup "$@"
+
+exit 0
+ -f 3)
+[ -n "$salt" ] || exit 1
+actual_hash=$(openssl passwd -6 -salt "$salt" "$password") || exit 1
+[ "$actual_hash" = "$expected_hash" ]
+AUTH_EOF
+	cat > "$base/client-connect.sh" <<'CONNECT_EOF'
+#!/bin/bash
+set -eu
+base="/etc/openvpn/server"
+cn="\${common_name:-}"
+case "$cn" in ''|*[!A-Za-z0-9_-]*) exit 1 ;; esac
+if [ -r "$base/client-auth.db" ] && awk -F '\t' -v cn="$cn" '$1 == cn { found=1 } END { exit !found }' "$base/client-auth.db"; then
+	[ -n "\${username:-}" ] || exit 1
+fi
+session=$(printf '%s' "\${trusted_ip:-unknown}_\${trusted_port:-0}" | tr -c 'A-Za-z0-9_.-' '_')
+state="$base/client-limit-state"
+limits="$base/client-limits"
+exec 9>"$state/lock"
+flock -x 9
+limit=1
+[ -r "$limits/$cn" ] && limit=$(cat "$limits/$cn")
+[[ "$limit" =~ ^[1-9][0-9]*$ ]] || exit 1
+marker="$state/$cn.$session.session"
+count=$(find "$state" -maxdepth 1 -type f -name "$cn.*.session" | wc -l)
+if [ ! -e "$marker" ] && [ "$count" -ge "$limit" ]; then exit 1; fi
+: > "$marker"
+CONNECT_EOF
+	cat > "$base/client-disconnect.sh" <<'DISCONNECT_EOF'
+#!/bin/bash
+set -eu
+cn="\${common_name:-}"
+case "$cn" in ''|*[!A-Za-z0-9_-]*) exit 0 ;; esac
+session=$(printf '%s' "\${trusted_ip:-unknown}_\${trusted_port:-0}" | tr -c 'A-Za-z0-9_.-' '_')
+state="/etc/openvpn/server/client-limit-state"
+exec 9>"$state/lock"
+flock -x 9
+rm -f "$state/$cn.$session.session"
+DISCONNECT_EOF
+	chown root:root "$base/client-auth-verify.sh" "$base/client-connect.sh" "$base/client-disconnect.sh"
+	chmod 755 "$base/client-auth-verify.sh" "$base/client-connect.sh" "$base/client-disconnect.sh"
+	if [ ! -e "$base/client-auth.db" ]; then install -o root -g "$group_name" -m 640 /dev/null "$base/client-auth.db"; fi
+	if ! grep -q '^duplicate-cn
+	# Generate server.conf
+	echo "local $ip
+port $port
+proto $protocol
+dev tun
+ca ca.crt
+cert server.crt
+key server.key
+dh dh.pem
+auth SHA256
+tls-crypt tc.key
+topology subnet
+server 10.8.0.0 255.255.255.0" > "$OVPN_CONF"
+	# IPv6
+	if [[ -z "$ip6" ]]; then
+		echo 'push "block-ipv6"' >> "$OVPN_CONF"
+		echo 'push "ifconfig-ipv6 fddd:1194:1194:1194::2/64 fddd:1194:1194:1194::1"' >> "$OVPN_CONF"
+	else
+		echo 'server-ipv6 fddd:1194:1194:1194::/64' >> "$OVPN_CONF"
+	fi
+	echo 'push "redirect-gateway def1 ipv6 bypass-dhcp"' >> "$OVPN_CONF"
+	echo 'ifconfig-pool-persist ipp.txt' >> "$OVPN_CONF"
+	create_dns_config
+	echo 'push "block-outside-dns"' >> "$OVPN_CONF"
+	echo "keepalive 10 120
+cipher AES-128-GCM
+user nobody
+group $group_name
+persist-key
+persist-tun
+verb 3
+crl-verify crl.pem" >> "$OVPN_CONF"
+	if [[ "$protocol" = "udp" ]]; then
+		echo "explicit-exit-notify" >> "$OVPN_CONF"
+	fi
+}
+
+get_export_dir() {
+	export_to_home_dir=0
+	export_dir=~/
+	if [ -n "$SUDO_USER" ] && getent group "$SUDO_USER" >/dev/null 2>&1; then
+		user_home_dir=$(getent passwd "$SUDO_USER" 2>/dev/null | cut -d: -f6)
+		if [ -d "$user_home_dir" ] && [ "$user_home_dir" != "/" ]; then
+			export_dir="$user_home_dir/"
+			export_to_home_dir=1
+		fi
+	fi
+}
+
+new_client() {
+	get_export_dir
+	# Generates the custom client.ovpn
+	{
+	cat /etc/openvpn/server/client-common.txt
+	echo "<ca>"
+	cat /etc/openvpn/server/easy-rsa/pki/ca.crt
+	echo "</ca>"
+	echo "<cert>"
+	sed -ne '/BEGIN CERTIFICATE/,$ p' /etc/openvpn/server/easy-rsa/pki/issued/"$client".crt
+	echo "</cert>"
+	echo "<key>"
+	cat /etc/openvpn/server/easy-rsa/pki/private/"$client".key
+	echo "</key>"
+	echo "<tls-crypt>"
+	sed -ne '/BEGIN OpenVPN Static key/,$ p' /etc/openvpn/server/tc.key
+	echo "</tls-crypt>"
+	} > "$export_dir$client".ovpn
+	if [ "$export_to_home_dir" = 1 ]; then
+		chown "$SUDO_USER:$SUDO_USER" "$export_dir$client".ovpn
+	fi
+	chmod 600 "$export_dir$client".ovpn
+}
+
+update_sysctl() {
+	mkdir -p /etc/sysctl.d
+	conf_fwd="/etc/sysctl.d/99-openvpn-forward.conf"
+	conf_opt="/etc/sysctl.d/99-openvpn-optimize.conf"
+	# Enable net.ipv4.ip_forward for the system
+	echo 'net.ipv4.ip_forward=1' > "$conf_fwd"
+	if [[ -n "$ip6" ]]; then
+		# Enable net.ipv6.conf.all.forwarding for the system
+		echo "net.ipv6.conf.all.forwarding=1" >> "$conf_fwd"
+	fi
+	# Optimize sysctl settings such as TCP buffer sizes
+	base_url="https://github.com/hwdsl2/vpn-extras/releases/download/v1.0.0"
+	conf_url="$base_url/sysctl-ovpn-$os"
+	[ "$auto" != 0 ] && conf_url="${conf_url}-auto"
+	wget -t 3 -T 30 -q -O "$conf_opt" "$conf_url" 2>/dev/null \
+		|| curl -m 30 -fsL "$conf_url" -o "$conf_opt" 2>/dev/null \
+		|| { /bin/rm -f "$conf_opt"; touch "$conf_opt"; }
+	# Enable TCP BBR congestion control if kernel version >= 4.20
+	if modprobe -q tcp_bbr \
+		&& printf '%s\n%s' "4.20" "$(uname -r)" | sort -C -V \
+		&& [ -f /proc/sys/net/ipv4/tcp_congestion_control ]; then
+cat >> "$conf_opt" <<'EOF'
+net.core.default_qdisc = fq
+net.ipv4.tcp_congestion_control = bbr
+EOF
+	fi
+	# Apply sysctl settings
+	sysctl -e -q -p "$conf_fwd"
+	sysctl -e -q -p "$conf_opt"
+}
+
+update_rclocal() {
+	ipt_cmd="systemctl restart openvpn-iptables.service"
+	if ! grep -qs "$ipt_cmd" /etc/rc.local; then
+		if [ ! -f /etc/rc.local ]; then
+			echo '#!/bin/sh' > /etc/rc.local
+		else
+			if [ "$os" = "ubuntu" ] || [ "$os" = "debian" ]; then
+				sed --follow-symlinks -i '/^exit 0/d' /etc/rc.local
+			fi
+		fi
+cat >> /etc/rc.local <<EOF
+
+$ipt_cmd
+EOF
+		if [ "$os" = "ubuntu" ] || [ "$os" = "debian" ]; then
+			echo "exit 0" >> /etc/rc.local
+		fi
+		chmod +x /etc/rc.local
+	fi
+}
+
+update_selinux() {
+	# If SELinux is enabled and a custom port was selected, we need this
+	if sestatus 2>/dev/null | grep "Current mode" | grep -q "enforcing" && [[ "$port" != 1194 ]]; then
+		# Install semanage if not already present
+		if ! hash semanage 2>/dev/null; then
+			if [[ "$os_version" -eq 7 ]]; then
+				# Centos 7
+				(
+					set -x
+					yum -y -q install policycoreutils-python >/dev/null
+				) || exiterr3
+			else
+				# CentOS 8/9/10, RHEL, Fedora or Amazon Linux 2023
+				(
+					set -x
+					dnf install -y policycoreutils-python-utils >/dev/null
+				) || exiterr5
+			fi
+		fi
+		semanage port -a -t openvpn_port_t -p "$protocol" "$port"
+	fi
+}
+
+create_client_common() {
+	# If the server is behind NAT, use the correct IP address
+	[[ -n "$public_ip" ]] && ip="$public_ip"
+	# client-common.txt is created so we have a template to add further users later
+	echo "client
+dev tun
+proto $protocol
+remote $ip $port
+resolv-retry infinite
+nobind
+persist-key
+persist-tun
+remote-cert-tls server
+auth SHA256
+cipher AES-128-GCM
+ignore-unknown-option block-outside-dns block-ipv6
+verb 3" > /etc/openvpn/server/client-common.txt
+}
+
+start_openvpn_service() {
+	if [ "$os" != "openSUSE" ]; then
+		(
+			set -x
+			systemctl enable --now openvpn-server@server.service >/dev/null 2>&1
+		)
+	else
+		ln -s /etc/openvpn/server/* /etc/openvpn >/dev/null 2>&1
+		(
+			set -x
+			systemctl enable --now openvpn@server.service >/dev/null 2>&1
+		)
+	fi
+}
+
+finish_setup() {
+	echo
+	echo "Finished!"
+	echo
+	echo "The client configuration is available in: $export_dir$client.ovpn"
+	echo "New clients can be added by running this script again."
+}
+
+select_menu_option() {
+	echo
+	echo "OpenVPN is already installed."
+	echo
+	echo "Select an option:"
+	echo "   1) Add a new client"
+	echo "   2) Export config for an existing client"
+	echo "   3) List existing clients"
+	echo "   4) Revoke an existing client"
+	echo "   5) Remove OpenVPN"
+	echo "   6) Exit"
+	read -rp "Option: " option
+	until [[ "$option" =~ ^[1-6]$ ]]; do
+		echo "$option: invalid selection."
+		read -rp "Option: " option
+	done
+}
+
+show_clients() {
+	tail -n +2 /etc/openvpn/server/easy-rsa/pki/index.txt | grep "^V" | cut -d '=' -f 2 | nl -s ') '
+}
+
+enter_client_name() {
+	echo
+	echo "Provide a name for the client:"
+	read -rp "Name: " unsanitized_client
+	[ -z "$unsanitized_client" ] && abort_and_exit
+	set_client_name
+	while [[ -z "$client" || -e /etc/openvpn/server/easy-rsa/pki/issued/"$client".crt ]]; do
+		if [ -z "$client" ]; then
+			echo "Invalid client name. Use one word only, no special characters except '-' and '_'."
+		else
+			echo "$client: invalid name. Client already exists."
+		fi
+		read -rp "Name: " unsanitized_client
+		[ -z "$unsanitized_client" ] && abort_and_exit
+		set_client_name
+	done
+}
+
+build_client_config() {
+	cd /etc/openvpn/server/easy-rsa/ || exit 1
+	(
+		set -x
+		./easyrsa --batch --days=3650 build-client-full "$client" nopass >/dev/null 2>&1
+	)
+}
+
+print_client_action() {
+	echo
+	echo "$client $1. Configuration available in: $export_dir$client.ovpn"
+}
+
+print_check_clients() {
+	echo
+	echo "Checking for existing client(s)..."
+}
+
+check_clients() {
+	num_of_clients=$(tail -n +2 /etc/openvpn/server/easy-rsa/pki/index.txt | grep -c "^V")
+	if [[ "$num_of_clients" = 0 ]]; then
+		echo
+		echo "There are no existing clients!"
+		exit 1
+	fi
+}
+
+print_client_total() {
+	if [ "$num_of_clients" = 1 ]; then
+		printf '\n%s\n' "Total: 1 client"
+	elif [ -n "$num_of_clients" ]; then
+		printf '\n%s\n' "Total: $num_of_clients clients"
+	fi
+}
+
+select_client_to() {
+	echo
+	echo "Select the client to $1:"
+	show_clients
+	read -rp "Client: " client_num
+	[ -z "$client_num" ] && abort_and_exit
+	until [[ "$client_num" =~ ^[0-9]+$ && "$client_num" -le "$num_of_clients" ]]; do
+		echo "$client_num: invalid selection."
+		read -rp "Client: " client_num
+		[ -z "$client_num" ] && abort_and_exit
+	done
+	client=$(tail -n +2 /etc/openvpn/server/easy-rsa/pki/index.txt | grep "^V" | cut -d '=' -f 2 | sed -n "$client_num"p)
+}
+
+confirm_revoke_client() {
+	if [ "$assume_yes" != 1 ]; then
+		echo
+		read -rp "Confirm $client revocation? [y/N]: " revoke
+		until [[ "$revoke" =~ ^[yYnN]*$ ]]; do
+			echo "$revoke: invalid selection."
+			read -rp "Confirm $client revocation? [y/N]: " revoke
+		done
+	else
+		revoke=y
+	fi
+}
+
+print_revoke_client() {
+	echo
+	echo "Revoking $client..."
+}
+
+remove_client_conf() {
+	get_export_dir
+	ovpn_file="$export_dir$client.ovpn"
+	if [ -f "$ovpn_file" ]; then
+		echo "Removing $ovpn_file..."
+		rm -f "$ovpn_file"
+	fi
+}
+
+revoke_client_ovpn() {
+	cd /etc/openvpn/server/easy-rsa/ || exit 1
+	(
+		set -x
+		./easyrsa --batch revoke "$client" >/dev/null 2>&1
+		./easyrsa --batch --days=3650 gen-crl >/dev/null 2>&1
+	)
+	rm -f /etc/openvpn/server/crl.pem
+	rm -f /etc/openvpn/server/easy-rsa/pki/reqs/"$client".req
+	rm -f /etc/openvpn/server/easy-rsa/pki/private/"$client".key
+	cp /etc/openvpn/server/easy-rsa/pki/crl.pem /etc/openvpn/server/crl.pem
+	# CRL is read with each client connection, when OpenVPN is dropped to nobody
+	chown nobody:"$group_name" /etc/openvpn/server/crl.pem
+	remove_client_conf
+}
+
+print_client_revoked() {
+	echo
+	echo "$client revoked!"
+}
+
+print_client_revocation_aborted() {
+	echo
+	echo "$client revocation aborted!"
+}
+
+confirm_remove_ovpn() {
+	if [ "$assume_yes" != 1 ]; then
+		echo
+		read -rp "Confirm OpenVPN removal? [y/N]: " remove
+		until [[ "$remove" =~ ^[yYnN]*$ ]]; do
+			echo "$remove: invalid selection."
+			read -rp "Confirm OpenVPN removal? [y/N]: " remove
+		done
+	else
+		remove=y
+	fi
+}
+
+print_remove_ovpn() {
+	echo
+	echo "Removing OpenVPN, please wait..."
+}
+
+disable_ovpn_service() {
+	if [ "$os" != "openSUSE" ]; then
+		systemctl disable --now openvpn-server@server.service
+	else
+		systemctl disable --now openvpn@server.service
+	fi
+	rm -f /etc/systemd/system/openvpn-server@server.service.d/disable-limitnproc.conf
+}
+
+remove_sysctl_rules() {
+	rm -f /etc/sysctl.d/99-openvpn-forward.conf /etc/sysctl.d/99-openvpn-optimize.conf
+	if [ ! -f /usr/bin/wg-quick ] && [ ! -f /usr/sbin/ipsec ] \
+		&& [ ! -f /usr/local/sbin/ipsec ]; then
+		echo 0 > /proc/sys/net/ipv4/ip_forward
+		echo 0 > /proc/sys/net/ipv6/conf/all/forwarding
+	fi
+}
+
+remove_rclocal_rules() {
+	ipt_cmd="systemctl restart openvpn-iptables.service"
+	if grep -qs "$ipt_cmd" /etc/rc.local; then
+		sed --follow-symlinks -i "/^$ipt_cmd/d" /etc/rc.local
+	fi
+}
+
+print_ovpn_removed() {
+	echo
+	echo "OpenVPN removed!"
+}
+
+print_ovpn_removal_aborted() {
+	echo
+	echo "OpenVPN removal aborted!"
+}
+
+ovpnsetup() {
+
+export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+
+check_root
+check_shell
+check_kernel
+check_os
+check_os_ver
+check_tun
+
+OVPN_CONF="/etc/openvpn/server/server.conf"
+
+auto=0
+assume_yes=0
+add_client=0
+export_client=0
+list_clients=0
+revoke_client=0
+remove_ovpn=0
+public_ip=""
+listen_addr=""
+server_addr=""
+server_proto=""
+server_port=""
+first_client_name=""
+unsanitized_client=""
+client=""
+dns=""
+dns1=""
+dns2=""
+
+parse_args "$@"
+check_args
+
+if [ "$add_client" = 1 ]; then
+	show_header
+	echo
+	build_client_config
+	new_client
+	print_client_action added
+	exit 0
+fi
+
+if [ "$export_client" = 1 ]; then
+	show_header
+	new_client
+	print_client_action exported
+	exit 0
+fi
+
+if [ "$list_clients" = 1 ]; then
+	show_header
+	print_check_clients
+	check_clients
+	echo
+	show_clients
+	print_client_total
+	exit 0
+fi
+
+if [ "$revoke_client" = 1 ]; then
+	show_header
+	confirm_revoke_client
+	if [[ "$revoke" =~ ^[yY]$ ]]; then
+		print_revoke_client
+		revoke_client_ovpn
+		print_client_revoked
+		exit 0
+	else
+		print_client_revocation_aborted
+		exit 1
+	fi
+fi
+
+if [ "$remove_ovpn" = 1 ]; then
+	show_header
+	confirm_remove_ovpn
+	if [[ "$remove" =~ ^[yY]$ ]]; then
+		print_remove_ovpn
+		remove_firewall_rules
+		disable_ovpn_service
+		remove_sysctl_rules
+		remove_rclocal_rules
+		remove_pkgs
+		print_ovpn_removed
+		exit 0
+	else
+		print_ovpn_removal_aborted
+		exit 1
+	fi
+fi
+
+if [[ ! -e "$OVPN_CONF" ]]; then
+	check_nftables
+	install_wget
+	install_iproute
+	show_welcome
+	if [ "$auto" = 0 ]; then
+		enter_server_address
+	else
+		if [ -n "$listen_addr" ]; then
+			ip="$listen_addr"
+		else
+			detect_ip
+		fi
+		if [ -n "$server_addr" ]; then
+			public_ip="$server_addr"
+		else
+			check_nat_ip
+		fi
+	fi
+	show_config
+	detect_ipv6
+	select_protocol
+	select_port
+	if [ "$auto" = 0 ]; then
+		select_dns
+	fi
+	enter_first_client_name
+	show_setup_ready
+	check_firewall
+	confirm_setup
+	show_start_setup
+	disable_limitnproc
+	install_pkgs
+	install_easyrsa
+	create_pki_and_certs
+	create_server_config
+	update_sysctl
+	create_firewall_rules
+	if [ "$os" != "openSUSE" ]; then
+		update_rclocal
+	fi
+	update_selinux
+	create_client_common
+	start_openvpn_service
+	new_client
+	if [ "$auto" != 0 ] && check_dns_name "$server_addr"; then
+		show_dns_name_note "$server_addr"
+	fi
+	finish_setup
+else
+	show_header
+	select_menu_option
+	case "$option" in
+		1)
+			enter_client_name
+			build_client_config
+			new_client
+			print_client_action added
+			exit 0
+		;;
+		2)
+			check_clients
+			select_client_to export
+			new_client
+			print_client_action exported
+			exit 0
+		;;
+		3)
+			print_check_clients
+			check_clients
+			echo
+			show_clients
+			print_client_total
+			exit 0
+		;;
+		4)
+			check_clients
+			select_client_to revoke
+			confirm_revoke_client
+			if [[ "$revoke" =~ ^[yY]$ ]]; then
+				print_revoke_client
+				revoke_client_ovpn
+				print_client_revoked
+				exit 0
+			else
+				print_client_revocation_aborted
+				exit 1
+			fi
+		;;
+		5)
+			confirm_remove_ovpn
+			if [[ "$remove" =~ ^[yY]$ ]]; then
+				print_remove_ovpn
+				remove_firewall_rules
+				disable_ovpn_service
+				remove_sysctl_rules
+				remove_rclocal_rules
+				remove_pkgs
+				print_ovpn_removed
+				exit 0
+			else
+				print_ovpn_removal_aborted
+				exit 1
+			fi
+		;;
+		6)
+			exit 0
+		;;
+	esac
+fi
+}
+
+## Defer setup until we have the complete script
+ovpnsetup "$@"
+
+exit 0
+ "$OVPN_CONF"; then echo 'duplicate-cn' >> "$OVPN_CONF"; fi
+	if ! grep -q '^script-security ' "$OVPN_CONF"; then echo 'script-security 2' >> "$OVPN_CONF"; fi
+	if ! grep -q '^auth-user-pass-optional
+	# Generate server.conf
+	echo "local $ip
+port $port
+proto $protocol
+dev tun
+ca ca.crt
+cert server.crt
+key server.key
+dh dh.pem
+auth SHA256
+tls-crypt tc.key
+topology subnet
+server 10.8.0.0 255.255.255.0" > "$OVPN_CONF"
+	# IPv6
+	if [[ -z "$ip6" ]]; then
+		echo 'push "block-ipv6"' >> "$OVPN_CONF"
+		echo 'push "ifconfig-ipv6 fddd:1194:1194:1194::2/64 fddd:1194:1194:1194::1"' >> "$OVPN_CONF"
+	else
+		echo 'server-ipv6 fddd:1194:1194:1194::/64' >> "$OVPN_CONF"
+	fi
+	echo 'push "redirect-gateway def1 ipv6 bypass-dhcp"' >> "$OVPN_CONF"
+	echo 'ifconfig-pool-persist ipp.txt' >> "$OVPN_CONF"
+	create_dns_config
+	echo 'push "block-outside-dns"' >> "$OVPN_CONF"
+	echo "keepalive 10 120
+cipher AES-128-GCM
+user nobody
+group $group_name
+persist-key
+persist-tun
+verb 3
+crl-verify crl.pem" >> "$OVPN_CONF"
+	if [[ "$protocol" = "udp" ]]; then
+		echo "explicit-exit-notify" >> "$OVPN_CONF"
+	fi
+}
+
+get_export_dir() {
+	export_to_home_dir=0
+	export_dir=~/
+	if [ -n "$SUDO_USER" ] && getent group "$SUDO_USER" >/dev/null 2>&1; then
+		user_home_dir=$(getent passwd "$SUDO_USER" 2>/dev/null | cut -d: -f6)
+		if [ -d "$user_home_dir" ] && [ "$user_home_dir" != "/" ]; then
+			export_dir="$user_home_dir/"
+			export_to_home_dir=1
+		fi
+	fi
+}
+
+new_client() {
+	get_export_dir
+	# Generates the custom client.ovpn
+	{
+	cat /etc/openvpn/server/client-common.txt
+	echo "<ca>"
+	cat /etc/openvpn/server/easy-rsa/pki/ca.crt
+	echo "</ca>"
+	echo "<cert>"
+	sed -ne '/BEGIN CERTIFICATE/,$ p' /etc/openvpn/server/easy-rsa/pki/issued/"$client".crt
+	echo "</cert>"
+	echo "<key>"
+	cat /etc/openvpn/server/easy-rsa/pki/private/"$client".key
+	echo "</key>"
+	echo "<tls-crypt>"
+	sed -ne '/BEGIN OpenVPN Static key/,$ p' /etc/openvpn/server/tc.key
+	echo "</tls-crypt>"
+	} > "$export_dir$client".ovpn
+	if [ "$export_to_home_dir" = 1 ]; then
+		chown "$SUDO_USER:$SUDO_USER" "$export_dir$client".ovpn
+	fi
+	chmod 600 "$export_dir$client".ovpn
+}
+
+update_sysctl() {
+	mkdir -p /etc/sysctl.d
+	conf_fwd="/etc/sysctl.d/99-openvpn-forward.conf"
+	conf_opt="/etc/sysctl.d/99-openvpn-optimize.conf"
+	# Enable net.ipv4.ip_forward for the system
+	echo 'net.ipv4.ip_forward=1' > "$conf_fwd"
+	if [[ -n "$ip6" ]]; then
+		# Enable net.ipv6.conf.all.forwarding for the system
+		echo "net.ipv6.conf.all.forwarding=1" >> "$conf_fwd"
+	fi
+	# Optimize sysctl settings such as TCP buffer sizes
+	base_url="https://github.com/hwdsl2/vpn-extras/releases/download/v1.0.0"
+	conf_url="$base_url/sysctl-ovpn-$os"
+	[ "$auto" != 0 ] && conf_url="${conf_url}-auto"
+	wget -t 3 -T 30 -q -O "$conf_opt" "$conf_url" 2>/dev/null \
+		|| curl -m 30 -fsL "$conf_url" -o "$conf_opt" 2>/dev/null \
+		|| { /bin/rm -f "$conf_opt"; touch "$conf_opt"; }
+	# Enable TCP BBR congestion control if kernel version >= 4.20
+	if modprobe -q tcp_bbr \
+		&& printf '%s\n%s' "4.20" "$(uname -r)" | sort -C -V \
+		&& [ -f /proc/sys/net/ipv4/tcp_congestion_control ]; then
+cat >> "$conf_opt" <<'EOF'
+net.core.default_qdisc = fq
+net.ipv4.tcp_congestion_control = bbr
+EOF
+	fi
+	# Apply sysctl settings
+	sysctl -e -q -p "$conf_fwd"
+	sysctl -e -q -p "$conf_opt"
+}
+
+update_rclocal() {
+	ipt_cmd="systemctl restart openvpn-iptables.service"
+	if ! grep -qs "$ipt_cmd" /etc/rc.local; then
+		if [ ! -f /etc/rc.local ]; then
+			echo '#!/bin/sh' > /etc/rc.local
+		else
+			if [ "$os" = "ubuntu" ] || [ "$os" = "debian" ]; then
+				sed --follow-symlinks -i '/^exit 0/d' /etc/rc.local
+			fi
+		fi
+cat >> /etc/rc.local <<EOF
+
+$ipt_cmd
+EOF
+		if [ "$os" = "ubuntu" ] || [ "$os" = "debian" ]; then
+			echo "exit 0" >> /etc/rc.local
+		fi
+		chmod +x /etc/rc.local
+	fi
+}
+
+update_selinux() {
+	# If SELinux is enabled and a custom port was selected, we need this
+	if sestatus 2>/dev/null | grep "Current mode" | grep -q "enforcing" && [[ "$port" != 1194 ]]; then
+		# Install semanage if not already present
+		if ! hash semanage 2>/dev/null; then
+			if [[ "$os_version" -eq 7 ]]; then
+				# Centos 7
+				(
+					set -x
+					yum -y -q install policycoreutils-python >/dev/null
+				) || exiterr3
+			else
+				# CentOS 8/9/10, RHEL, Fedora or Amazon Linux 2023
+				(
+					set -x
+					dnf install -y policycoreutils-python-utils >/dev/null
+				) || exiterr5
+			fi
+		fi
+		semanage port -a -t openvpn_port_t -p "$protocol" "$port"
+	fi
+}
+
+create_client_common() {
+	# If the server is behind NAT, use the correct IP address
+	[[ -n "$public_ip" ]] && ip="$public_ip"
+	# client-common.txt is created so we have a template to add further users later
+	echo "client
+dev tun
+proto $protocol
+remote $ip $port
+resolv-retry infinite
+nobind
+persist-key
+persist-tun
+remote-cert-tls server
+auth SHA256
+cipher AES-128-GCM
+ignore-unknown-option block-outside-dns block-ipv6
+verb 3" > /etc/openvpn/server/client-common.txt
+}
+
+start_openvpn_service() {
+	if [ "$os" != "openSUSE" ]; then
+		(
+			set -x
+			systemctl enable --now openvpn-server@server.service >/dev/null 2>&1
+		)
+	else
+		ln -s /etc/openvpn/server/* /etc/openvpn >/dev/null 2>&1
+		(
+			set -x
+			systemctl enable --now openvpn@server.service >/dev/null 2>&1
+		)
+	fi
+}
+
+finish_setup() {
+	echo
+	echo "Finished!"
+	echo
+	echo "The client configuration is available in: $export_dir$client.ovpn"
+	echo "New clients can be added by running this script again."
+}
+
+select_menu_option() {
+	echo
+	echo "OpenVPN is already installed."
+	echo
+	echo "Select an option:"
+	echo "   1) Add a new client"
+	echo "   2) Export config for an existing client"
+	echo "   3) List existing clients"
+	echo "   4) Revoke an existing client"
+	echo "   5) Remove OpenVPN"
+	echo "   6) Exit"
+	read -rp "Option: " option
+	until [[ "$option" =~ ^[1-6]$ ]]; do
+		echo "$option: invalid selection."
+		read -rp "Option: " option
+	done
+}
+
+show_clients() {
+	tail -n +2 /etc/openvpn/server/easy-rsa/pki/index.txt | grep "^V" | cut -d '=' -f 2 | nl -s ') '
+}
+
+enter_client_name() {
+	echo
+	echo "Provide a name for the client:"
+	read -rp "Name: " unsanitized_client
+	[ -z "$unsanitized_client" ] && abort_and_exit
+	set_client_name
+	while [[ -z "$client" || -e /etc/openvpn/server/easy-rsa/pki/issued/"$client".crt ]]; do
+		if [ -z "$client" ]; then
+			echo "Invalid client name. Use one word only, no special characters except '-' and '_'."
+		else
+			echo "$client: invalid name. Client already exists."
+		fi
+		read -rp "Name: " unsanitized_client
+		[ -z "$unsanitized_client" ] && abort_and_exit
+		set_client_name
+	done
+}
+
+build_client_config() {
+	cd /etc/openvpn/server/easy-rsa/ || exit 1
+	(
+		set -x
+		./easyrsa --batch --days=3650 build-client-full "$client" nopass >/dev/null 2>&1
+	)
+}
+
+print_client_action() {
+	echo
+	echo "$client $1. Configuration available in: $export_dir$client.ovpn"
+}
+
+print_check_clients() {
+	echo
+	echo "Checking for existing client(s)..."
+}
+
+check_clients() {
+	num_of_clients=$(tail -n +2 /etc/openvpn/server/easy-rsa/pki/index.txt | grep -c "^V")
+	if [[ "$num_of_clients" = 0 ]]; then
+		echo
+		echo "There are no existing clients!"
+		exit 1
+	fi
+}
+
+print_client_total() {
+	if [ "$num_of_clients" = 1 ]; then
+		printf '\n%s\n' "Total: 1 client"
+	elif [ -n "$num_of_clients" ]; then
+		printf '\n%s\n' "Total: $num_of_clients clients"
+	fi
+}
+
+select_client_to() {
+	echo
+	echo "Select the client to $1:"
+	show_clients
+	read -rp "Client: " client_num
+	[ -z "$client_num" ] && abort_and_exit
+	until [[ "$client_num" =~ ^[0-9]+$ && "$client_num" -le "$num_of_clients" ]]; do
+		echo "$client_num: invalid selection."
+		read -rp "Client: " client_num
+		[ -z "$client_num" ] && abort_and_exit
+	done
+	client=$(tail -n +2 /etc/openvpn/server/easy-rsa/pki/index.txt | grep "^V" | cut -d '=' -f 2 | sed -n "$client_num"p)
+}
+
+confirm_revoke_client() {
+	if [ "$assume_yes" != 1 ]; then
+		echo
+		read -rp "Confirm $client revocation? [y/N]: " revoke
+		until [[ "$revoke" =~ ^[yYnN]*$ ]]; do
+			echo "$revoke: invalid selection."
+			read -rp "Confirm $client revocation? [y/N]: " revoke
+		done
+	else
+		revoke=y
+	fi
+}
+
+print_revoke_client() {
+	echo
+	echo "Revoking $client..."
+}
+
+remove_client_conf() {
+	get_export_dir
+	ovpn_file="$export_dir$client.ovpn"
+	if [ -f "$ovpn_file" ]; then
+		echo "Removing $ovpn_file..."
+		rm -f "$ovpn_file"
+	fi
+}
+
+revoke_client_ovpn() {
+	cd /etc/openvpn/server/easy-rsa/ || exit 1
+	(
+		set -x
+		./easyrsa --batch revoke "$client" >/dev/null 2>&1
+		./easyrsa --batch --days=3650 gen-crl >/dev/null 2>&1
+	)
+	rm -f /etc/openvpn/server/crl.pem
+	rm -f /etc/openvpn/server/easy-rsa/pki/reqs/"$client".req
+	rm -f /etc/openvpn/server/easy-rsa/pki/private/"$client".key
+	cp /etc/openvpn/server/easy-rsa/pki/crl.pem /etc/openvpn/server/crl.pem
+	# CRL is read with each client connection, when OpenVPN is dropped to nobody
+	chown nobody:"$group_name" /etc/openvpn/server/crl.pem
+	remove_client_conf
+}
+
+print_client_revoked() {
+	echo
+	echo "$client revoked!"
+}
+
+print_client_revocation_aborted() {
+	echo
+	echo "$client revocation aborted!"
+}
+
+confirm_remove_ovpn() {
+	if [ "$assume_yes" != 1 ]; then
+		echo
+		read -rp "Confirm OpenVPN removal? [y/N]: " remove
+		until [[ "$remove" =~ ^[yYnN]*$ ]]; do
+			echo "$remove: invalid selection."
+			read -rp "Confirm OpenVPN removal? [y/N]: " remove
+		done
+	else
+		remove=y
+	fi
+}
+
+print_remove_ovpn() {
+	echo
+	echo "Removing OpenVPN, please wait..."
+}
+
+disable_ovpn_service() {
+	if [ "$os" != "openSUSE" ]; then
+		systemctl disable --now openvpn-server@server.service
+	else
+		systemctl disable --now openvpn@server.service
+	fi
+	rm -f /etc/systemd/system/openvpn-server@server.service.d/disable-limitnproc.conf
+}
+
+remove_sysctl_rules() {
+	rm -f /etc/sysctl.d/99-openvpn-forward.conf /etc/sysctl.d/99-openvpn-optimize.conf
+	if [ ! -f /usr/bin/wg-quick ] && [ ! -f /usr/sbin/ipsec ] \
+		&& [ ! -f /usr/local/sbin/ipsec ]; then
+		echo 0 > /proc/sys/net/ipv4/ip_forward
+		echo 0 > /proc/sys/net/ipv6/conf/all/forwarding
+	fi
+}
+
+remove_rclocal_rules() {
+	ipt_cmd="systemctl restart openvpn-iptables.service"
+	if grep -qs "$ipt_cmd" /etc/rc.local; then
+		sed --follow-symlinks -i "/^$ipt_cmd/d" /etc/rc.local
+	fi
+}
+
+print_ovpn_removed() {
+	echo
+	echo "OpenVPN removed!"
+}
+
+print_ovpn_removal_aborted() {
+	echo
+	echo "OpenVPN removal aborted!"
+}
+
+ovpnsetup() {
+
+export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+
+check_root
+check_shell
+check_kernel
+check_os
+check_os_ver
+check_tun
+
+OVPN_CONF="/etc/openvpn/server/server.conf"
+
+auto=0
+assume_yes=0
+add_client=0
+export_client=0
+list_clients=0
+revoke_client=0
+remove_ovpn=0
+public_ip=""
+listen_addr=""
+server_addr=""
+server_proto=""
+server_port=""
+first_client_name=""
+unsanitized_client=""
+client=""
+dns=""
+dns1=""
+dns2=""
+
+parse_args "$@"
+check_args
+
+if [ "$add_client" = 1 ]; then
+	show_header
+	echo
+	build_client_config
+	new_client
+	print_client_action added
+	exit 0
+fi
+
+if [ "$export_client" = 1 ]; then
+	show_header
+	new_client
+	print_client_action exported
+	exit 0
+fi
+
+if [ "$list_clients" = 1 ]; then
+	show_header
+	print_check_clients
+	check_clients
+	echo
+	show_clients
+	print_client_total
+	exit 0
+fi
+
+if [ "$revoke_client" = 1 ]; then
+	show_header
+	confirm_revoke_client
+	if [[ "$revoke" =~ ^[yY]$ ]]; then
+		print_revoke_client
+		revoke_client_ovpn
+		print_client_revoked
+		exit 0
+	else
+		print_client_revocation_aborted
+		exit 1
+	fi
+fi
+
+if [ "$remove_ovpn" = 1 ]; then
+	show_header
+	confirm_remove_ovpn
+	if [[ "$remove" =~ ^[yY]$ ]]; then
+		print_remove_ovpn
+		remove_firewall_rules
+		disable_ovpn_service
+		remove_sysctl_rules
+		remove_rclocal_rules
+		remove_pkgs
+		print_ovpn_removed
+		exit 0
+	else
+		print_ovpn_removal_aborted
+		exit 1
+	fi
+fi
+
+if [[ ! -e "$OVPN_CONF" ]]; then
+	check_nftables
+	install_wget
+	install_iproute
+	show_welcome
+	if [ "$auto" = 0 ]; then
+		enter_server_address
+	else
+		if [ -n "$listen_addr" ]; then
+			ip="$listen_addr"
+		else
+			detect_ip
+		fi
+		if [ -n "$server_addr" ]; then
+			public_ip="$server_addr"
+		else
+			check_nat_ip
+		fi
+	fi
+	show_config
+	detect_ipv6
+	select_protocol
+	select_port
+	if [ "$auto" = 0 ]; then
+		select_dns
+	fi
+	enter_first_client_name
+	show_setup_ready
+	check_firewall
+	confirm_setup
+	show_start_setup
+	disable_limitnproc
+	install_pkgs
+	install_easyrsa
+	create_pki_and_certs
+	create_server_config
+	update_sysctl
+	create_firewall_rules
+	if [ "$os" != "openSUSE" ]; then
+		update_rclocal
+	fi
+	update_selinux
+	create_client_common
+	start_openvpn_service
+	new_client
+	if [ "$auto" != 0 ] && check_dns_name "$server_addr"; then
+		show_dns_name_note "$server_addr"
+	fi
+	finish_setup
+else
+	show_header
+	select_menu_option
+	case "$option" in
+		1)
+			enter_client_name
+			build_client_config
+			new_client
+			print_client_action added
+			exit 0
+		;;
+		2)
+			check_clients
+			select_client_to export
+			new_client
+			print_client_action exported
+			exit 0
+		;;
+		3)
+			print_check_clients
+			check_clients
+			echo
+			show_clients
+			print_client_total
+			exit 0
+		;;
+		4)
+			check_clients
+			select_client_to revoke
+			confirm_revoke_client
+			if [[ "$revoke" =~ ^[yY]$ ]]; then
+				print_revoke_client
+				revoke_client_ovpn
+				print_client_revoked
+				exit 0
+			else
+				print_client_revocation_aborted
+				exit 1
+			fi
+		;;
+		5)
+			confirm_remove_ovpn
+			if [[ "$remove" =~ ^[yY]$ ]]; then
+				print_remove_ovpn
+				remove_firewall_rules
+				disable_ovpn_service
+				remove_sysctl_rules
+				remove_rclocal_rules
+				remove_pkgs
+				print_ovpn_removed
+				exit 0
+			else
+				print_ovpn_removal_aborted
+				exit 1
+			fi
+		;;
+		6)
+			exit 0
+		;;
+	esac
+fi
+}
+
+## Defer setup until we have the complete script
+ovpnsetup "$@"
+
+exit 0
+ "$OVPN_CONF"; then echo 'auth-user-pass-optional' >> "$OVPN_CONF"; fi
+	if ! grep -q '^auth-user-pass-verify ' "$OVPN_CONF"; then echo 'auth-user-pass-verify /etc/openvpn/server/client-auth-verify.sh via-file' >> "$OVPN_CONF"; fi
+	if ! grep -q '^client-connect ' "$OVPN_CONF"; then echo 'client-connect /etc/openvpn/server/client-connect.sh' >> "$OVPN_CONF"; fi
+	if ! grep -q '^client-disconnect ' "$OVPN_CONF"; then echo 'client-disconnect /etc/openvpn/server/client-disconnect.sh' >> "$OVPN_CONF"; fi
+	chown root:"$group_name" "$base/client-auth.db"; chmod 640 "$base/client-auth.db"
+}
+change_openvpn_port() {
+	local old_port new_port remote_host
+	old_port=$(grep '^port ' "$OVPN_CONF" | awk '{print $2}')
+	protocol=$(grep '^proto ' "$OVPN_CONF" | awk '{print $2}')
+	echo; echo "Current OpenVPN port: $old_port/$protocol"
+	read -rp "New port (1-65535): " new_port
+	until [[ "$new_port" =~ ^[0-9]+$ && "$new_port" -ge 1 && "$new_port" -le 65535 ]]; do
+		echo "Invalid port."; read -rp "New port (1-65535): " new_port
+	done
+	if [ "$new_port" = "$old_port" ]; then echo "The port is unchanged."; return; fi
+	port="$old_port"; remove_firewall_rules
+	sed -i "s/^port[[:space:]].*/port $new_port/" "$OVPN_CONF"
+	remote_host=$(awk '/^remote / {print $2; exit}' /etc/openvpn/server/client-common.txt)
+	sed -i "s/^remote[[:space:]].*/remote $remote_host $new_port/" /etc/openvpn/server/client-common.txt
+	port="$new_port"; create_firewall_rules; update_selinux; restart_openvpn_service
+	echo "OpenVPN port changed to $new_port/$protocol."
+	echo "Export existing client profiles again to update their remote port."
+}
+set_client_connection_limit() {
+	check_clients; select_client_to "set the simultaneous connection limit for"
+	ensure_client_control_scripts
+	local limit
+	read -rp "Maximum simultaneous connections for $client (positive integer): " limit
+	until [[ "$limit" =~ ^[1-9][0-9]*$ ]]; do
+		echo "Enter a positive integer."; read -rp "Maximum simultaneous connections for $client: " limit
+	done
+	printf '%s\n' "$limit" > "/etc/openvpn/server/client-limits/$client"
+	chown root:"$group_name" "/etc/openvpn/server/client-limits/$client"
+	chmod 640 "/etc/openvpn/server/client-limits/$client"
+	restart_openvpn_service; echo "Connection limit for $client set to $limit."
+}
+manage_client_authentication() {
+	check_clients; select_client_to "configure username/password for"
+	ensure_client_control_scripts
+	local db="/etc/openvpn/server/client-auth.db" tmp username password confirm salt hash
+	if client_auth_enabled "$client"; then
+		echo "$client currently has username/password authentication enabled."
+		read -rp "Disable it? [y/N]: " confirm
+		if [[ "$confirm" =~ ^[yY]$ ]]; then
+			tmp=$(mktemp); awk -F '\t' -v cn="$client" '$1 != cn' "$db" > "$tmp"
+			cat "$tmp" > "$db"; rm -f "$tmp"; chown root:"$group_name" "$db"; chmod 640 "$db"
+			restart_openvpn_service
+			echo "Username/password authentication disabled for $client."
+			echo "Export the client profile again to remove auth-user-pass."
+		fi
+		return
+	fi
+	echo "Set a unique username and password for $client."
+	read -rp "Username (letters, numbers, dot, underscore, hyphen): " username
+	until [[ "$username" =~ ^[A-Za-z0-9_.-]{1,64}$ ]]; do
+		echo "Invalid username."; read -rp "Username: " username
+	done
+	if awk -F '\t' -v user="$username" '$2 == user { found=1 } END { exit !found }' "$db"; then
+		echo "That username is already assigned to another client."; return 1
+	fi
+	read -rsp "Password: " password; echo
+	[ -n "$password" ] || { echo "Password cannot be empty."; return 1; }
+	read -rsp "Confirm password: " confirm; echo
+	[ "$password" = "$confirm" ] || { echo "Passwords do not match."; return 1; }
+	salt=$(openssl rand -hex 8) || return 1
+	hash=$(openssl passwd -6 -salt "$salt" "$password") || return 1
+	unset password confirm
+	printf '%s\t%s\t%s\n' "$client" "$username" "$hash" >> "$db"
+	chown root:"$group_name" "$db"; chmod 640 "$db"
+	restart_openvpn_service
+	echo "Username/password authentication enabled for $client."
+	echo "Export the client profile again; it will include auth-user-pass."
+}
+restart_openvpn_service() {
+	if [ "$os" != "openSUSE" ]; then systemctl restart openvpn-server@server.service
+	else systemctl restart openvpn@server.service; fi
+}
+
 create_server_config() {
 	# Generate server.conf
 	echo "local $ip
@@ -1643,6 +3585,18 @@ else
 			fi
 		;;
 		6)
+			exit 0
+		;;
+		7)
+			change_openvpn_port
+			exit 0
+		;;
+		8)
+			set_client_connection_limit
+			exit 0
+		;;
+		9)
+			manage_client_authentication
 			exit 0
 		;;
 	esac
