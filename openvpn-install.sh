@@ -724,6 +724,78 @@ select_dns() {
 	fi
 }
 
+select_auth_policy() {
+	password_min_length=12
+	auth_attempt_limit=5
+	auth_lockout_seconds=900
+	if [ "$auto" = 0 ]; then
+		echo
+		echo "Authentication security policy."
+		echo "Recommendation: minimum 12-character passwords, 5 failed attempts, 15-minute lockout."
+		read -rp "Minimum password length [12] (12-64): " password_min_length
+		[ -n "$password_min_length" ] || password_min_length=12
+		until [[ "$password_min_length" =~ ^[0-9]+$ && "$password_min_length" -ge 12 && "$password_min_length" -le 64 ]]; do
+			echo "Enter a number from 12 to 64."
+			read -rp "Minimum password length [12]: " password_min_length
+			[ -n "$password_min_length" ] || password_min_length=12
+		done
+		read -rp "Failed attempts before temporary lockout [5] (1-20): " auth_attempt_limit
+		[ -n "$auth_attempt_limit" ] || auth_attempt_limit=5
+		until [[ "$auth_attempt_limit" =~ ^[0-9]+$ && "$auth_attempt_limit" -ge 1 && "$auth_attempt_limit" -le 20 ]]; do
+			echo "Enter a number from 1 to 20."
+			read -rp "Failed attempts before temporary lockout [5]: " auth_attempt_limit
+			[ -n "$auth_attempt_limit" ] || auth_attempt_limit=5
+		done
+		local lockout_minutes
+		read -rp "Lockout duration in minutes [15] (1-1440): " lockout_minutes
+		[ -n "$lockout_minutes" ] || lockout_minutes=15
+		until [[ "$lockout_minutes" =~ ^[0-9]+$ && "$lockout_minutes" -ge 1 && "$lockout_minutes" -le 1440 ]]; do
+			echo "Enter a number from 1 to 1440."
+			read -rp "Lockout duration in minutes [15]: " lockout_minutes
+			[ -n "$lockout_minutes" ] || lockout_minutes=15
+		done
+		auth_lockout_seconds=$((lockout_minutes * 60))
+	fi
+}
+
+select_first_client_limit() {
+	first_client_limit=1
+	if [ "$auto" = 0 ]; then
+		echo
+		echo "Maximum simultaneous connections for the first client."
+		echo "Recommendation: 1 for a single device; choose 2 or more if this client will be used on multiple devices."
+		read -rp "Connection limit [1] (1-1000): " first_client_limit
+		[ -n "$first_client_limit" ] || first_client_limit=1
+		until [[ "$first_client_limit" =~ ^[0-9]+$ && "$first_client_limit" -ge 1 && "$first_client_limit" -le 1000 ]]; do
+			echo "Enter a number from 1 to 1000."
+			read -rp "Connection limit [1]: " first_client_limit
+			[ -n "$first_client_limit" ] || first_client_limit=1
+		done
+	fi
+}
+
+save_auth_policy() {
+	local tmp_policy tmp_length
+	ensure_client_control_scripts || return 1
+	tmp_policy=$(mktemp /etc/openvpn/server/auth-lockout-policy.XXXXXX) || return 1
+	tmp_length=$(mktemp /etc/openvpn/server/auth-password-min-length.XXXXXX) || { rm -f "$tmp_policy"; return 1; }
+	printf '%s %s\n' "$auth_attempt_limit" "$auth_lockout_seconds" > "$tmp_policy"
+	printf '%s\n' "$password_min_length" > "$tmp_length"
+	chown root:"$group_name" "$tmp_policy" "$tmp_length"
+	chmod 640 "$tmp_policy" "$tmp_length"
+	mv -f "$tmp_policy" /etc/openvpn/server/auth-lockout-policy || { rm -f "$tmp_policy" "$tmp_length"; return 1; }
+	mv -f "$tmp_length" /etc/openvpn/server/auth-password-min-length || { rm -f "$tmp_length"; return 1; }
+}
+
+save_first_client_limit() {
+	local tmp
+	ensure_client_control_scripts || return 1
+	tmp=$(mktemp "/etc/openvpn/server/client-limits/$client.XXXXXX") || return 1
+	printf '%s\n' "$first_client_limit" > "$tmp"
+	chown root:"$group_name" "$tmp"; chmod 640 "$tmp"
+	mv -f "$tmp" "/etc/openvpn/server/client-limits/$client"
+}
+
 select_first_client_auth() {
 	first_client_auth=0
 	first_client_username=""
