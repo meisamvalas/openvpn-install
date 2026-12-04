@@ -21,29 +21,28 @@ jobs:
           persist-credentials: false
       - name: Check installer syntax
         run: bash -n openvpn-install.sh
-      - name: Smoke-test command-line arguments
+      - name: Smoke-test supported and removed arguments
         run: |
           bash openvpn-install.sh --help > /tmp/openvpn-help.txt 2>&1
           grep -q -- '--addclient' /tmp/openvpn-help.txt
-          if bash openvpn-install.sh --port >/dev/null 2>&1; then
-            echo "Missing --port value was incorrectly accepted."
+          grep -q 'Installation is always interactive' /tmp/openvpn-help.txt
+          if bash openvpn-install.sh --auto >/dev/null 2>&1; then
+            echo "The removed --auto option was unexpectedly accepted."
             exit 1
           fi
-          if bash openvpn-install.sh --addclient --auto >/dev/null 2>&1; then
+          for option in --port --proto --listenaddr --serveraddr --clientname --dns1 --dns2 --yes; do
+            if bash openvpn-install.sh "$option" >/dev/null 2>&1; then
+              echo "Removed installation option $option was unexpectedly accepted."
+              exit 1
+            fi
+          done
+          if bash openvpn-install.sh --addclient >/dev/null 2>&1; then
             echo "Missing --addclient value was incorrectly accepted."
-            exit 1
-          fi
-          if bash openvpn-install.sh --auto --port 0 >/dev/null 2>&1; then
-            echo "Port 0 was incorrectly accepted."
-            exit 1
-          fi
-          if bash openvpn-install.sh --auto --port 65536 >/dev/null 2>&1; then
-            echo "Port 65536 was incorrectly accepted."
             exit 1
           fi
       - name: Check project-owned download references
         run: |
-          if grep -R -nE 'github.com/hwdsl2/openvpn-install|github.com/Nyr/openvpn-install|get.vpnsetup.net|hwdsl2/vpn-extras' README.md README-*.md docs/clients*.md .github/CONTRIBUTING.md .github/PULL_REQUEST_TEMPLATE.md .github/ISSUE_TEMPLATE openvpn-install.sh; then
+          if grep -R -nE 'github.com/hwdsl2/openvpn-install|github.com/Nyr/openvpn-install|get.vpnsetup.net|hwdsl2/vpn-extras' README.md docs/clients.md .github/CONTRIBUTING.md .github/PULL_REQUEST_TEMPLATE.md .github/ISSUE_TEMPLATE openvpn-install.sh; then
             echo "Found a legacy upstream installer or configuration URL."
             exit 1
           fi
