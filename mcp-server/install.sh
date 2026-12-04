@@ -120,8 +120,14 @@ PY
 fi
 
 echo
-read -rp "Configure the Secure MCP Tunnel now? You need a Tunnel ID and Runtime API key. [y/N]: " CONNECT_NOW
-case "$CONNECT_NOW" in
-  [yY]|[yY][eE][sS]) /usr/local/sbin/openvpn-mcp-configure-tunnel ;;
-  *) echo "MCP is installed locally. To connect it later, run: sudo openvpn-mcp-configure-tunnel" ;;
-esac
+if systemctl cat openvpn-manager-mcp-tunnel.service >/dev/null 2>&1; then
+  systemctl restart openvpn-manager-mcp-tunnel.service
+  echo "Updated MCP files and restarted the existing Secure MCP Tunnel service."
+  echo "To inspect it: sudo systemctl status openvpn-manager-mcp-tunnel"
+else
+  read -rp "Configure the Secure MCP Tunnel now? You need a Tunnel ID and Runtime API key. [y/N]: " CONNECT_NOW
+  case "$CONNECT_NOW" in
+    [yY]|[yY][eE][sS]) /usr/local/sbin/openvpn-mcp-configure-tunnel ;;
+    *) echo "MCP is installed locally. To connect it later, run: sudo openvpn-mcp-configure-tunnel" ;;
+  esac
+fi
