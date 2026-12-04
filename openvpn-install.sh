@@ -166,6 +166,9 @@ parse_args() {
 				case "$1" in --addclient) add_client=1 ;; --exportclient) export_client=1 ;; --revokeclient) revoke_client=1 ;; esac
 				unsanitized_client="$2"; shift 2 ;;
 			--listclients) list_clients=1; shift ;;
+			--changeport)
+				if [ "$#" -lt 2 ] || [ -z "$2" ] || [[ "$2" == -* ]]; then show_usage "Option '--changeport' requires a port."; fi
+				change_port_action=1; requested_port="$2"; shift 2 ;;
 			--uninstall) remove_ovpn=1; shift ;;
 			--yes) assume_yes=1; shift ;;
 			-h|--help) show_usage ;;
@@ -176,7 +179,9 @@ parse_args() {
 
 check_args() {
 	if [ "$((add_client + export_client + list_clients + revoke_client))" -gt 1 ]; then show_usage "Specify only one client-management action."; fi
-	if [ "$remove_ovpn" = 1 ] && [ "$((add_client + export_client + list_clients + revoke_client))" -gt 0 ]; then show_usage "'--uninstall' cannot be combined with another action."; fi
+	if [ "$remove_ovpn" = 1 ] && [ "$((add_client + export_client + list_clients + revoke_client + change_port_action))" -gt 0 ]; then show_usage "'--uninstall' cannot be combined with another action."; fi
+	if [ "$change_port_action" = 1 ] && [ "$((add_client + export_client + list_clients + revoke_client))" -gt 0 ]; then show_usage "'--changeport' cannot be combined with another action."; fi
+	if [ "$change_port_action" = 1 ] && [[ ! "$requested_port" =~ ^[0-9]+$ || "$requested_port" -lt 1 || "$requested_port" -gt 65535 ]]; then show_usage "'--changeport' requires a port from 1 to 65535."; fi
 	if [ "$assume_yes" = 1 ] && [ "$remove_ovpn" = 0 ] && [ "$revoke_client" = 0 ]; then show_usage "'--yes' can only be used with '--revokeclient' or '--uninstall'."; fi
 	if [ ! -e "$OVPN_CONF" ]; then
 		[ "$add_client" = 0 ] || exiterr "Set up OpenVPN before adding a client."
@@ -184,6 +189,7 @@ check_args() {
 		[ "$list_clients" = 0 ] || exiterr "Set up OpenVPN before listing clients."
 		[ "$revoke_client" = 0 ] || exiterr "Set up OpenVPN before revoking a client."
 		[ "$remove_ovpn" = 0 ] || exiterr "OpenVPN is not installed on this server."
+		[ "$change_port_action" = 0 ] || exiterr "Set up OpenVPN before changing its port."
 	fi
 	if [ "$add_client" = 1 ]; then
 		set_client_name
@@ -275,6 +281,7 @@ Client management options:
   --exportclient NAME    export an existing client's configuration
   --listclients          list existing clients
   --revokeclient NAME    revoke a client (confirmation required)
+  --changeport PORT      change the OpenVPN listening port
   --uninstall            remove OpenVPN (confirmation required)
   --yes                  bypass confirmation with --revokeclient/--uninstall only
   -h, --help             show this help message
@@ -1473,13 +1480,18 @@ change_openvpn_port() {
 	}
 	echo
 	echo "Current OpenVPN port: $old_port/$old_protocol"
-	read -rp "New port (1-65535, or b to cancel): " new_port
-	[[ "$new_port" =~ ^[bB]$ || -z "$new_port" ]] && { echo "Port change cancelled. No changes were made."; return 0; }
-	until [[ "$new_port" =~ ^[0-9]+$ && "$new_port" -ge 1 && "$new_port" -le 65535 ]]; do
-		echo "Invalid port."
+	if [ -n "$1" ]; then
+		new_port="$1"
+		[[ "$new_port" =~ ^[0-9]+$ && "$new_port" -ge 1 && "$new_port" -le 65535 ]] || { echo "Invalid port; enter a number from 1 to 65535."; return 1; }
+	else
 		read -rp "New port (1-65535, or b to cancel): " new_port
 		[[ "$new_port" =~ ^[bB]$ || -z "$new_port" ]] && { echo "Port change cancelled. No changes were made."; return 0; }
-	done
+		until [[ "$new_port" =~ ^[0-9]+$ && "$new_port" -ge 1 && "$new_port" -le 65535 ]]; do
+			echo "Invalid port."
+			read -rp "New port (1-65535, or b to cancel): " new_port
+			[[ "$new_port" =~ ^[bB]$ || -z "$new_port" ]] && { echo "Port change cancelled. No changes were made."; return 0; }
+		done
+	fi
 	[ "$new_port" != "$old_port" ] || { echo "The port is unchanged."; return 0; }
 	port="$new_port"
 	if ! port_is_available; then
@@ -2605,6 +2617,8 @@ if [ -r /etc/openvpn/server/cert-validity-days ]; then
 	[[ "$saved_cert_days" =~ ^[0-9]+$ && "$saved_cert_days" -ge 30 && "$saved_cert_days" -le 36500 ]] && cert_days="$saved_cert_days"
 fi
 assume_yes=0
+change_port_action=0
+requested_port=""
 add_client=0
 export_client=0
 list_clients=0
@@ -2675,6 +2689,12 @@ if [ "$revoke_client" = 1 ]; then
 		print_client_revocation_aborted
 		exit 1
 	fi
+fi
+
+if [ "$change_port_action" = 1 ]; then
+	show_header
+	change_openvpn_port "$requested_port" || exiterr "OpenVPN port change failed; inspect the messages above and verify service/firewall state."
+	exit 0
 fi
 
 if [ "$remove_ovpn" = 1 ]; then
