@@ -840,7 +840,11 @@ select_first_client_auth() {
 				read -rsp "Confirm password: " confirm_password; echo
 				until [ "$first_client_password" = "$confirm_password" ]; do
 					echo "Passwords do not match."
-					read -rsp "Password: " first_client_password; echo
+					read -rsp "Password (minimum ${password_min_length:-12} characters): " first_client_password; echo
+					until [ "${#first_client_password}" -ge "${password_min_length:-12}" ]; do
+						echo "Use at least ${password_min_length:-12} characters."
+						read -rsp "Password (minimum ${password_min_length:-12} characters): " first_client_password; echo
+					done
 					read -rsp "Confirm password: " confirm_password; echo
 				done
 				unset confirm_password
@@ -1543,9 +1547,15 @@ manage_client_authentication() {
 	[[ "$confirm" =~ ^[bB]$ ]] && { unset password confirm; rm -f "$backup"; echo "Cancelled. No changes were made."; return 0; }
 	until [ "$password" = "$confirm" ]; do
 		echo "Passwords do not match."
-		read -rsp "Password: " password; echo
+		read -rsp "Password (minimum ${password_min_length:-12} characters): " password; echo
+		[[ "$password" =~ ^[bB]$ ]] && { unset password confirm; rm -f "$backup"; echo "Cancelled. No changes were made."; return 0; }
+		until [ "${#password}" -ge "${password_min_length:-12}" ]; do
+			echo "Use at least ${password_min_length:-12} characters."
+			read -rsp "Password (minimum ${password_min_length:-12} characters): " password; echo
+			[[ "$password" =~ ^[bB]$ ]] && { unset password confirm; rm -f "$backup"; echo "Cancelled. No changes were made."; return 0; }
+		done
 		read -rsp "Confirm password: " confirm; echo
-		[[ "$password" =~ ^[bB]$ || "$confirm" =~ ^[bB]$ ]] && { unset password confirm; rm -f "$backup"; echo "Cancelled. No changes were made."; return 0; }
+		[[ "$confirm" =~ ^[bB]$ ]] && { unset password confirm; rm -f "$backup"; echo "Cancelled. No changes were made."; return 0; }
 	done
 
 	salt=$(openssl rand -hex 8) || { unset password confirm; rm -f "$backup"; return 1; }
