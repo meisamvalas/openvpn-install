@@ -1309,7 +1309,7 @@ salt=$(printf '%s' "$expected_hash" | cut -d '$' -f 3)
 actual_hash=$(printf '%s' "$password" | openssl passwd -6 -salt "$salt" -stdin 2>/dev/null) || actual_hash=""
 if [ "$username" = "$expected_user" ] && [ -n "$salt" ] && [ "$actual_hash" = "$expected_hash" ]; then
 	rm -f "$state"
-	session=$(printf '%s' "${proto:-unknown}_${untrusted_ip:-unknown}_${untrusted_port:-0}" | tr -c 'A-Za-z0-9_.-' '_')
+	session=$(printf '%s' "${proto:-unknown}_${untrusted_ip6:-${untrusted_ip:-unknown}}_${untrusted_port:-0}" | tr -c 'A-Za-z0-9_.-' '_')
 	find "$base/auth-success" -maxdepth 1 -type f -name "$cn.*.auth" -mmin +10 -delete
 	marker="$base/auth-success/$cn.$session.auth"
 	tmp=$(mktemp "$base/auth-success/$cn.XXXXXX")
@@ -1332,12 +1332,12 @@ cn="${common_name:-}"
 case "$cn" in ''|*[!A-Za-z0-9_-]*) exit 1 ;; esac
 db="$base/client-auth.db"
 if awk -F '\t' -v cn="$cn" '$1 == cn { found=1 } END { exit !found }' "$db"; then
-	session=$(printf '%s' "${proto:-unknown}_${trusted_ip:-unknown}_${trusted_port:-0}" | tr -c 'A-Za-z0-9_.-' '_')
+	session=$(printf '%s' "${proto:-unknown}_${trusted_ip6:-${trusted_ip:-unknown}}_${trusted_port:-0}" | tr -c 'A-Za-z0-9_.-' '_')
 	marker="$base/auth-success/$cn.$session.auth"
 	[ -s "$marker" ] || exit 1
 	rm -f "$marker"
 fi
-session=$(printf '%s' "${proto:-unknown}_${trusted_ip:-unknown}_${trusted_port:-0}" | tr -c 'A-Za-z0-9_.-' '_')
+session=$(printf '%s' "${proto:-unknown}_${trusted_ip6:-${trusted_ip:-unknown}}_${trusted_port:-0}" | tr -c 'A-Za-z0-9_.-' '_')
 state="$base/client-limit-state"
 limits="$base/client-limits"
 exec 9>"$state/lock"
@@ -1361,7 +1361,7 @@ CONNECT_EOF
 set -eu
 cn="${common_name:-}"
 case "$cn" in ''|*[!A-Za-z0-9_-]*) exit 0 ;; esac
-session=$(printf '%s' "${proto:-unknown}_${trusted_ip:-unknown}_${trusted_port:-0}" | tr -c 'A-Za-z0-9_.-' '_')
+session=$(printf '%s' "${proto:-unknown}_${trusted_ip6:-${trusted_ip:-unknown}}_${trusted_port:-0}" | tr -c 'A-Za-z0-9_.-' '_')
 state="/etc/openvpn/server/client-limit-state"
 exec 9>"$state/lock"
 flock -x 9
