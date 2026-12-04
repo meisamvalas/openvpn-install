@@ -1272,8 +1272,10 @@ ensure_client_control_scripts() {
 	chmod 2770 "$base/client-limit-state" "$base/client-limits" "$base/auth-failures" "$base/auth-success"
 	if [ ! -s "$base/auth-lockout-policy" ]; then printf '5 900\n' > "$base/auth-lockout-policy"; fi
 	if [ ! -s "$base/auth-password-min-length" ]; then printf '12\n' > "$base/auth-password-min-length"; fi
-	chown root:"$group_name" "$base/auth-lockout-policy" "$base/auth-password-min-length"
+	[ -f "$base/client-auth.db" ] || : > "$base/client-auth.db"
+	chown root:"$group_name" "$base/auth-lockout-policy" "$base/auth-password-min-length" "$base/client-auth.db"
 	chmod 640 "$base/auth-lockout-policy" "$base/auth-password-min-length"
+	chmod 640 "$base/client-auth.db"
 
 	cat > "$base/client-auth-verify.sh" <<'AUTH_EOF'
 #!/bin/bash
