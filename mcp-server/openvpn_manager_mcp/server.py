@@ -153,6 +153,8 @@ def github_approve_file_update(plan_id: str, approval_phrase: str) -> str:
         return "Approval rejected: plan expired; prepare a new proposal."
     if approval_phrase != f"APPLY {plan_id}":
         return f"Approval rejected: exact phrase required: APPLY {plan_id}"
+    if os.getenv("OPENVPN_MCP_ENABLE_GITHUB_WRITES", "").lower() != "true":
+        return "GitHub writes are disabled by server policy. Administrator must explicitly enable OPENVPN_MCP_ENABLE_GITHUB_WRITES."
     try:
         path = _safe_repo_path(plan["path"])
         current = _github_request(f"/repos/{REPOSITORY}/contents/{path}?ref={BRANCH}")
