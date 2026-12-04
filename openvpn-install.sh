@@ -1,15 +1,16 @@
 #!/bin/bash
 #
-# https://github.com/hwdsl2/openvpn-install
+# OpenVPN Personal Manager
+# Repository: https://github.com/meisamvalas/openvpn-install
 #
-# Based on the work of Nyr and contributors at:
-# https://github.com/Nyr/openvpn-install
+# Personal maintenance and extensions by Valas.
+# Based on prior open-source work by hwdsl2, Nyr, and contributors.
 #
+# Original copyright notices:
 # Copyright (c) 2022-2026 Lin Song <linsongui@gmail.com>
 # Copyright (c) 2013-2023 Nyr
 #
-# Released under the MIT License, see the accompanying file LICENSE.txt
-# or https://opensource.org/licenses/MIT
+# Released under the MIT License. See LICENSE.txt for details.
 
 exiterr()  { echo "Error: $1" >&2; exit 1; }
 exiterr2() { exiterr "'apt-get install' failed."; }
@@ -386,16 +387,17 @@ install_iproute() {
 show_header() {
 cat <<'EOF'
 
-OpenVPN Script
-https://github.com/hwdsl2/openvpn-install
+OpenVPN Personal Manager
+https://github.com/meisamvalas/openvpn-install
 EOF
 }
 
 show_header2() {
 cat <<'EOF'
 
-Welcome to this OpenVPN server installer!
-GitHub: https://github.com/hwdsl2/openvpn-install
+Welcome to OpenVPN Personal Manager
+Maintained by Valas
+GitHub: https://github.com/meisamvalas/openvpn-install
 
 EOF
 }
@@ -403,6 +405,8 @@ EOF
 show_header3() {
 cat <<'EOF'
 
+Maintained and extended by Valas.
+Original work and copyright:
 Copyright (c) 2022-2026 Lin Song
 Copyright (c) 2013-2023 Nyr
 EOF
