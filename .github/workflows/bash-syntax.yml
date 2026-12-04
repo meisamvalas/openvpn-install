@@ -1,0 +1,33 @@
+name: Bash syntax checks
+
+on:
+  push:
+    branches:
+      - feature/personal-openvpn-manager
+  pull_request:
+    branches:
+      - master
+
+jobs:
+  syntax:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check installer syntax
+        run: bash -n openvpn-install.sh
+      - name: Check generated hook scripts
+        run: |
+          python3 - <<'PY'
+          import pathlib
+          import re
+          import subprocess
+
+          source = pathlib.Path("openvpn-install.sh").read_text()
+          pattern = re.compile(r"<<'(?P<tag>AUTH_EOF|CONNECT_EOF|DISCONNECT_EOF)'\n(?P<body>.*?)\n(?P=tag)", re.S)
+          matches = list(pattern.finditer(source))
+          if len(matches) != 3:
+              raise SystemExit(f"Expected 3 hook scripts, found {len(matches)}")
+          for index, match in enumerate(matches, 1):
+              subprocess.run(["bash", "-n"], input=match.group("body") + "\n", text=True, check=True)
+              print(f"Hook {index}: syntax OK")
+          PY
