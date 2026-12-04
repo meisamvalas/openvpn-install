@@ -1622,18 +1622,22 @@ new_client() {
 
 update_sysctl() {
 	mkdir -p /etc/sysctl.d
+	local state_dir="/etc/openvpn/server"
+	# Preserve existing forwarding and TCP tuning; other VPNs/GRE/backhaul may depend on them.
+	if [ ! -f "$state_dir/previous-ip-forward" ] && [ -r /proc/sys/net/ipv4/ip_forward ]; then
+		cat /proc/sys/net/ipv4/ip_forward > "$state_dir/previous-ip-forward"
+	fi
+	if [ ! -f "$state_dir/previous-ipv6-forward" ] && [ -r /proc/sys/net/ipv6/conf/all/forwarding ]; then
+		cat /proc/sys/net/ipv6/conf/all/forwarding > "$state_dir/previous-ipv6-forward"
+	fi
+	if [ ! -f "$state_dir/previous-tcp-tuning" ]; then
+		printf '%s\n%s\n' "$(sysctl -n net.core.default_qdisc 2>/dev/null || echo fq_codel)" "$(cat /proc/sys/net/ipv4/tcp_congestion_control 2>/dev/null || echo cubic)" > "$state_dir/previous-tcp-tuning"
+	fi
 	conf_fwd="/etc/sysctl.d/99-openvpn-forward.conf"
 	conf_opt="/etc/sysctl.d/99-openvpn-optimize.conf"
-	# Enable net.ipv4.ip_forward for the system
 	echo 'net.ipv4.ip_forward=1' > "$conf_fwd"
-	if [[ -n "$ip6" ]]; then
-		# Enable net.ipv6.conf.all.forwarding for the system
-		echo "net.ipv6.conf.all.forwarding=1" >> "$conf_fwd"
-	fi
-	# Keep sysctl defaults conservative and self-contained; do not download
-	# runtime configuration from a third-party repository.
+	if [[ -n "$ip6" ]]; then echo "net.ipv6.conf.all.forwarding=1" >> "$conf_fwd"; fi
 	: > "$conf_opt"
-	# Enable TCP BBR congestion control if kernel version >= 4.20
 	if modprobe -q tcp_bbr \
 		&& printf '%s\n%s' "4.20" "$(uname -r)" | sort -C -V \
 		&& [ -f /proc/sys/net/ipv4/tcp_congestion_control ]; then
@@ -1642,11 +1646,9 @@ net.core.default_qdisc = fq
 net.ipv4.tcp_congestion_control = bbr
 EOF
 	fi
-	# Apply sysctl settings
 	sysctl -e -q -p "$conf_fwd" || return 1
 	sysctl -e -q -p "$conf_opt" || return 1
 }
-
 update_rclocal() {
 	ipt_cmd="systemctl restart openvpn-iptables.service"
 	if ! grep -qs "$ipt_cmd" /etc/rc.local; then
@@ -2180,17 +2182,34 @@ disable_ovpn_service() {
 		systemctl disable --now openvpn@server.service
 	fi
 	rm -f /etc/systemd/system/openvpn-server@server.service.d/disable-limitnproc.conf
+	rm -rf /etc/systemd/system/openvpn@server.service.d
+	systemctl daemon-reload
 }
 
 remove_sysctl_rules() {
 	rm -f /etc/sysctl.d/99-openvpn-forward.conf /etc/sysctl.d/99-openvpn-optimize.conf
-	if [ ! -f /usr/bin/wg-quick ] && [ ! -f /usr/sbin/ipsec ] \
-		&& [ ! -f /usr/local/sbin/ipsec ]; then
-		echo 0 > /proc/sys/net/ipv4/ip_forward
-		echo 0 > /proc/sys/net/ipv6/conf/all/forwarding
+	# Restore only values changed by this installer. Never blindly disable forwarding:
+	# GRE, Backhaul, WireGuard, IPsec, containers or other routed services may need it.
+	if [ -r /etc/openvpn/server/previous-ip-forward ]; then
+		local previous_ipv4
+		read -r previous_ipv4 < /etc/openvpn/server/previous-ip-forward
+		[[ "$previous_ipv4" =~ ^[01]$ ]] && sysctl -w "net.ipv4.ip_forward=$previous_ipv4" >/dev/null || true
+	fi
+	if [ -r /etc/openvpn/server/previous-ipv6-forward ]; then
+		local previous_ipv6
+		read -r previous_ipv6 < /etc/openvpn/server/previous-ipv6-forward
+		[[ "$previous_ipv6" =~ ^[01]$ ]] && sysctl -w "net.ipv6.conf.all.forwarding=$previous_ipv6" >/dev/null || true
+	fi
+	if [ -r /etc/openvpn/server/previous-tcp-tuning ]; then
+		local previous_qdisc previous_congestion
+		{
+			read -r previous_qdisc
+			read -r previous_congestion
+		} < /etc/openvpn/server/previous-tcp-tuning
+		[[ "$previous_qdisc" =~ ^[A-Za-z0-9_-]+$ ]] && sysctl -w "net.core.default_qdisc=$previous_qdisc" >/dev/null || true
+		[[ "$previous_congestion" =~ ^[A-Za-z0-9_-]+$ ]] && sysctl -w "net.ipv4.tcp_congestion_control=$previous_congestion" >/dev/null || true
 	fi
 }
-
 remove_rclocal_rules() {
 	ipt_cmd="systemctl restart openvpn-iptables.service"
 	if grep -qs "$ipt_cmd" /etc/rc.local; then
