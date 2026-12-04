@@ -311,6 +311,7 @@ EOF
 
 enter_server_address() {
 	echo
+	echo "Recommendation: use a stable DNS name if the server public IP may change."
 	echo "Do you want OpenVPN clients to connect to this server using a DNS name,"
 	printf "e.g. vpn.example.com, instead of its IP address? [y/N] "
 	read -r response
@@ -572,7 +573,7 @@ show_config() {
 		7) echo "  Client DNS     : $dns1, $dns2" ;;
 	esac
 	echo "  First client   : $client"
-	echo "  Certificate    : ${cert_days:-3650} days"
+	echo "  Certificate    : ${cert_days:-825} days"
 	if [ "$first_client_auth" = 1 ]; then echo "  Client auth    : Certificate + username/password"; else echo "  Client auth    : Certificate only"; fi
 	echo "  Routing mode   : ${routing_mode:-full} tunnel"
 	if [ "$protocol" = "both" ]; then echo "  Tunnel networks: UDP $vpn_cidr, TCP $tcp_cidr"; else echo "  Tunnel network : $vpn_cidr"; fi
@@ -661,16 +662,16 @@ select_certificate_validity() {
 	if [ "$auto" = 0 ]; then
 		echo
 		echo "Certificate lifetime for the server and first client:"
-		echo "Recommendation: 3650 days (10 years); shorter periods improve rotation hygiene."
-		read -rp "Validity in days [3650]: " cert_days
-		[[ -z "$cert_days" ]] && cert_days=3650
+		echo "Recommendation: 825 days (about 27 months) for server and client certificate rotation."
+		read -rp "Validity in days [825]: " cert_days
+		[[ -z "$cert_days" ]] && cert_days=825
 		until [[ "$cert_days" =~ ^[0-9]+$ && "$cert_days" -ge 30 && "$cert_days" -le 36500 ]]; do
 			echo "Enter a whole number from 30 to 36500."
 			read -rp "Validity in days [3650]: " cert_days
 			[[ -z "$cert_days" ]] && cert_days=3650
 		done
 	else
-		cert_days=3650
+		cert_days=825
 	fi
 }
 
@@ -695,6 +696,7 @@ select_dns() {
 	if [ "$auto" = 0 ]; then
 		echo
 		echo "Select a DNS server for the clients:"
+		echo "Recommendation: Cloudflare for a privacy-focused public resolver; choose system resolvers for private DNS zones."
 		echo "   1) Current system resolvers"
 		echo "   2) Google Public DNS"
 		echo "   3) Cloudflare DNS"
@@ -1096,19 +1098,27 @@ ssbzSibBsu/6iGtCOGEoXJf//////////wIBAg==
 }
 
 create_dns_config() {
+	local resolv_conf line found=0
 	case "$dns" in
 		1)
-			# Locate the proper resolv.conf
-			# Needed for systems running systemd-resolved
-			if grep '^nameserver' "/etc/resolv.conf" | grep -qv '127.0.0.53' ; then
+			if grep '^nameserver' /etc/resolv.conf 2>/dev/null | grep -qv '127.0.0.53'; then
 				resolv_conf="/etc/resolv.conf"
 			else
 				resolv_conf="/run/systemd/resolve/resolv.conf"
 			fi
-			# Obtain the resolvers from resolv.conf and use them for OpenVPN
-			grep -v '^#\|^;' "$resolv_conf" | grep '^nameserver' | grep -v '127.0.0.53' | grep -oE '[0-9]{1,3}(\.[0-9]{1,3}){3}' | while read line; do
-				echo "push \"dhcp-option DNS $line\"" >> "$OVPN_CONF"
-			done
+			[ -r "$resolv_conf" ] || resolv_conf="/etc/resolv.conf"
+			if [ -r "$resolv_conf" ]; then
+				while IFS= read -r line; do
+					if check_ip "$line" && [ "$line" != "127.0.0.53" ]; then
+						echo "push \"dhcp-option DNS $line\"" >> "$OVPN_CONF"
+						found=1
+					fi
+				done < <(awk '$1 == "nameserver" {print $2}' "$resolv_conf")
+			fi
+			if [ "$found" = 0 ]; then
+				echo 'push "dhcp-option DNS 1.1.1.1"' >> "$OVPN_CONF"
+				echo "System resolvers were unavailable; using Cloudflare DNS fallback."
+			fi
 		;;
 		2|"")
 			echo 'push "dhcp-option DNS 8.8.8.8"' >> "$OVPN_CONF"
@@ -1132,13 +1142,11 @@ create_dns_config() {
 		;;
 		7)
 			echo "push \"dhcp-option DNS $dns1\"" >> "$OVPN_CONF"
-			if [ -n "$dns2" ]; then
-				echo "push \"dhcp-option DNS $dns2\"" >> "$OVPN_CONF"
-			fi
+			if [ -n "$dns2" ]; then echo "push \"dhcp-option DNS $dns2\"" >> "$OVPN_CONF"; fi
 		;;
+		*) return 1 ;;
 	esac
 }
-
 client_auth_enabled() {
 	[ -f /etc/openvpn/server/client-auth.db ] &&
 	awk -F '\t' -v cn="$1" '$1 == cn { found=1 } END { exit !found }' /etc/openvpn/server/client-auth.db
@@ -2009,7 +2017,7 @@ build_client_config() {
 	cd /etc/openvpn/server/easy-rsa/ || exit 1
 	(
 		set -x
-		./easyrsa --batch --days="${cert_days:-3650}" build-client-full "$client" nopass >/dev/null 2>&1
+		./easyrsa --batch --days="${cert_days:-825}" build-client-full "$client" nopass >/dev/null 2>&1
 	)
 }
 
@@ -2092,7 +2100,7 @@ revoke_client_ovpn() {
 	(
 		set -x
 		./easyrsa --batch revoke "$client" >/dev/null 2>&1 || exit 1
-		./easyrsa --batch --days=3650 gen-crl >/dev/null 2>&1 || exit 1
+		./easyrsa --batch --days="${cert_days:-825}" gen-crl >/dev/null 2>&1 || exit 1
 	) || { echo "Failed to revoke the certificate or generate a new CRL; the existing CRL was preserved."; return 1; }
 	local crl_tmp
 	crl_tmp=$(mktemp /etc/openvpn/server/crl.pem.XXXXXX) || return 1
@@ -2191,7 +2199,7 @@ vpn_netmask="255.255.255.0"
 tcp_cidr="10.9.0.0/24"
 tcp_network="10.9.0.0"
 tcp_netmask="255.255.255.0"
-cert_days=3650
+cert_days=825
 if [ -r /etc/openvpn/server/cert-validity-days ]; then
 	read -r saved_cert_days < /etc/openvpn/server/cert-validity-days
 	[[ "$saved_cert_days" =~ ^[0-9]+$ && "$saved_cert_days" -ge 30 && "$saved_cert_days" -le 36500 ]] && cert_days="$saved_cert_days"
