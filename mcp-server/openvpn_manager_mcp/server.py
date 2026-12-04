@@ -1,8 +1,8 @@
 """Local, approval-gated MCP control plane for OpenVPN Personal Manager.
 
-The service runs on the same VPS as OpenVPN. Remote mode is intended to sit
-behind a TLS reverse proxy (the installer configures Caddy). No arbitrary
-shell command or caller-provided executable is accepted.
+The service runs on the same VPS as OpenVPN. OpenAI Secure MCP Tunnel
+launches this server over stdio; no public listener or reverse proxy is opened.
+No arbitrary shell command or caller-provided executable is accepted.
 """
 from __future__ import annotations
 
