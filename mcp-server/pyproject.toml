@@ -4,11 +4,11 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "openvpn-personal-manager-mcp"
-version = "0.1.0"
-description = "Approval-gated MCP diagnostics and GitHub maintenance tools for OpenVPN Personal Manager"
+version = "0.2.0"
+description = "Local approval-gated MCP control plane for OpenVPN Personal Manager"
 readme = "README.md"
 requires-python = ">=3.10"
-dependencies = ["mcp>=1.9,<2"]
+dependencies = ["mcp>=1.9,<2", "uvicorn>=0.30,<1"]
 
 [project.scripts]
 openvpn-manager-mcp = "openvpn_manager_mcp.server:main"
