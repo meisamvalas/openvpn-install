@@ -17,7 +17,8 @@ CERT_DIR="/etc/letsencrypt/live/$CERT_NAME"
 command -v systemctl >/dev/null || { echo "systemd is required." >&2; exit 1; }
 command -v python3 >/dev/null || { echo "Python 3 is required." >&2; exit 1; }
 python3 -c 'import sys; raise SystemExit(0 if sys.version_info >= (3,10) else 1)' || { echo "Python 3.10+ is required." >&2; exit 1; }
-for cmd in curl ss openssl; do command -v "$cmd" >/dev/null || { echo "Required command missing: $cmd" >&2; exit 1; }; done
+for cmd in ss openssl; do command -v "$cmd" >/dev/null || { echo "Required command missing: $cmd" >&2; exit 1; }; done
+command -v curl >/dev/null 2>&1 || command -v wget >/dev/null 2>&1 || { echo "curl or wget is required." >&2; exit 1; }
 
 if ! command -v sudo >/dev/null 2>&1 || ! command -v visudo >/dev/null 2>&1; then
   . /etc/os-release
@@ -39,7 +40,11 @@ if ss -ltnH "sport = :$PUBLIC_PORT" 2>/dev/null | grep -q .; then
   exit 1
 fi
 
-PUBLIC_IP="$(curl -4fsS --max-time 10 https://api.ipify.org || true)"
+if command -v curl >/dev/null 2>&1; then
+  PUBLIC_IP="$(curl -4fsS --max-time 10 https://api.ipify.org || true)"
+else
+  PUBLIC_IP="$(wget -qO- --timeout=10 https://api.ipify.org || true)"
+fi
 if [[ -z "$PUBLIC_IP" ]]; then
   read -rp "Enter this VPS public IPv4 address: " PUBLIC_IP
 fi
@@ -56,7 +61,11 @@ PY
 TMP_DIR="$(mktemp -d)"
 trap 'rm -rf "$TMP_DIR"' EXIT
 ARCHIVE="$TMP_DIR/source.tar.gz"
-curl -fsSL "https://codeload.github.com/meisamvalas/openvpn-install/tar.gz/refs/heads/$BRANCH" -o "$ARCHIVE"
+if command -v curl >/dev/null 2>&1; then
+  curl -fsSL "https://codeload.github.com/meisamvalas/openvpn-install/tar.gz/refs/heads/$BRANCH" -o "$ARCHIVE"
+else
+  wget -qO "$ARCHIVE" "https://codeload.github.com/meisamvalas/openvpn-install/tar.gz/refs/heads/$BRANCH"
+fi
 mkdir -p "$TMP_DIR/source"
 tar -xzf "$ARCHIVE" -C "$TMP_DIR/source" --strip-components=1
 [[ -f "$TMP_DIR/source/mcp-server/pyproject.toml" ]] || { echo "MCP source archive is incomplete." >&2; exit 1; }
