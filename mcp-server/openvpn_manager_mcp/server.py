@@ -81,15 +81,20 @@ def _service_units() -> list[str]:
     if (OPENVPN_DIR / "server-tcp.conf").is_file():
         candidates.extend(["openvpn-server@server-tcp.service", "openvpn@server-tcp.service"])
     active = []
+    available = []
     for unit in candidates:
         result = _run(["systemctl", "is-active", unit], timeout=8)
         if result.returncode == 0 and result.stdout.strip() == "active":
             active.append(unit)
+        elif _run(["systemctl", "cat", unit], timeout=8).returncode == 0:
+            available.append(unit)
     if active:
         return active
-    # Return the platform's likely unit names for status reporting; restart
-    # actions still require at least one existing unit file.
-    return candidates[:1]
+    # If all instances are stopped, choose one service family only. Some
+    # distributions ship both templates; restarting both could duplicate work.
+    family = "openvpn-server@" if any(u.startswith("openvpn-server@") for u in available) else "openvpn@"
+    selected = [u for u in available if u.startswith(family)]
+    return selected or candidates[:1]
 
 
 def _safe_config() -> dict[str, Any]:
