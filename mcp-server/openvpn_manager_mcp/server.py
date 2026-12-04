@@ -100,7 +100,9 @@ def _service_units() -> list[str]:
 
 def _config_fingerprint() -> str:
     digest = hashlib.sha256()
-    for path in (OPENVPN_DIR / "server.conf", OPENVPN_DIR / "server-tcp.conf"):
+    for path in (OPENVPN_DIR / "server.conf", OPENVPN_DIR / "server-tcp.conf",
+                 OPENVPN_DIR / "client-common.txt", OPENVPN_DIR / "client-common-udp.txt",
+                 OPENVPN_DIR / "client-common-tcp.txt"):
         if path.is_file():
             digest.update(path.name.encode("utf-8"))
             digest.update(path.read_bytes())
@@ -205,7 +207,7 @@ def openvpn_propose_action(
     """
     try:
         allowed = {"add_client", "revoke_client", "restart_service",
-                   "set_routing", "set_dns", "set_client_limit"}
+                   "set_port", "set_routing", "set_dns", "set_client_limit"}
         if action not in allowed:
             raise ValueError(f"Unsupported action. Allowed: {', '.join(sorted(allowed))}.")
         args: dict[str, str] = {}
@@ -220,6 +222,11 @@ def openvpn_propose_action(
             args["client_name"] = name
         if action == "restart_service":
             args["units"] = ",".join(_service_units())
+        elif action == "set_port":
+            if not re.fullmatch(r"[0-9]{1,5}", value) or not 1 <= int(value) <= 65535:
+                raise ValueError("Port must be an integer from 1 to 65535.")
+            args["value"] = str(int(value))
+            args["config_fingerprint"] = _config_fingerprint()
         elif action == "set_routing":
             if value not in ("full", "split"):
                 raise ValueError("Routing mode must be 'full' or 'split'.")
@@ -247,6 +254,7 @@ def openvpn_propose_action(
             "add_client": "Creates a client certificate and writes its .ovpn profile to the server export directory. The profile is not returned to the model.",
             "revoke_client": "Revokes the selected certificate, updates the CRL and removes its server-side profile.",
             "restart_service": "Restarts the detected OpenVPN service unit(s); active VPN sessions may be interrupted.",
+            "set_port": f"Changes the OpenVPN listening port to {args.get('value')}, updates firewall and SELinux rules and client endpoint templates, and restarts OpenVPN. Existing client profiles must be re-exported.",
             "set_routing": f"Changes client routing to {value} tunnel on all configured OpenVPN instances, then restarts the affected service(s).",
             "set_dns": f"Changes pushed client DNS to {args.get('value')} {args.get('secondary_value', '')}; existing client sessions may need reconnecting.",
             "set_client_limit": f"Sets {client_name}'s simultaneous connection limit to {args.get('value')} and restarts OpenVPN."
@@ -302,11 +310,15 @@ def openvpn_approve_action(plan_id: str, approval_phrase: str) -> str:
             PLANS.pop(plan_id, None)
             return "Approval rejected: OpenVPN service units changed since proposal."
         argv = ["sudo", "-n", ACTION_WRAPPER, "restart", ",".join(units)]
-    elif action in ("set_routing", "set_dns"):
+    elif action in ("set_port", "set_routing", "set_dns"):
         if not hmac.compare_digest(args.get("config_fingerprint", ""), _config_fingerprint()):
             PLANS.pop(plan_id, None)
             return "Approval rejected: server configuration changed after the proposal; prepare a new action."
-        if action == "set_routing":
+        if action == "set_port":
+            if not re.fullmatch(r"[0-9]{1,5}", args.get("value", "")) or not 1 <= int(args["value"]) <= 65535:
+                return "Approval rejected: invalid port in plan."
+            argv = ["sudo", "-n", ACTION_WRAPPER, "set-port", args["value"]]
+        elif action == "set_routing":
             if args.get("value") not in ("full", "split"):
                 return "Approval rejected: invalid routing mode in plan."
             argv = ["sudo", "-n", ACTION_WRAPPER, "set-routing", args["value"]]
