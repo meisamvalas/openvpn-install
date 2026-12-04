@@ -1690,7 +1690,7 @@ ovpnsetup "$@"
 exit 0
  -f 3)
 [ -n "$salt" ] || exit 1
-actual_hash=$(openssl passwd -6 -salt "$salt" "$password") || exit 1
+actual_hash=$(printf '%s' "$password" | openssl passwd -6 -salt "$salt") || exit 1
 [ "$actual_hash" = "$expected_hash" ]
 AUTH_EOF
 	cat > "$base/client-connect.sh" <<'CONNECT_EOF'
@@ -2325,7 +2325,7 @@ ovpnsetup "$@"
 
 exit 0
  "$OVPN_CONF"; then echo 'duplicate-cn' >> "$OVPN_CONF"; fi
-	if ! grep -q '^script-security ' "$OVPN_CONF"; then echo 'script-security 2' >> "$OVPN_CONF"; fi
+	if ! grep -q '^script-security ' "$OVPN_CONF"; then echo 'script-security 3' >> "$OVPN_CONF"; fi
 	if ! grep -q '^auth-user-pass-optional
 	# Generate server.conf
 	echo "local $ip
@@ -2987,7 +2987,7 @@ manage_client_authentication() {
 	read -rsp "Confirm password: " confirm; echo
 	[ "$password" = "$confirm" ] || { echo "Passwords do not match."; return 1; }
 	salt=$(openssl rand -hex 8) || return 1
-	hash=$(openssl passwd -6 -salt "$salt" "$password") || return 1
+	hash=$(printf '%s' "$password" | openssl passwd -6 -salt "$salt") || return 1
 	unset password confirm
 	printf '%s\t%s\t%s\n' "$client" "$username" "$hash" >> "$db"
 	chown root:"$group_name" "$db"; chmod 640 "$db"
@@ -2996,6 +2996,8 @@ manage_client_authentication() {
 	echo "Export the client profile again; it will include auth-user-pass."
 }
 restart_openvpn_service() {
+	# A service restart disconnects existing clients; clear their reservations too.
+	find /etc/openvpn/server/client-limit-state -maxdepth 1 -type f -name '*.session' -delete 2>/dev/null || true
 	if [ "$os" != "openSUSE" ]; then systemctl restart openvpn-server@server.service
 	else systemctl restart openvpn@server.service; fi
 }
