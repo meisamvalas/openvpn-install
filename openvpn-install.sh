@@ -1375,33 +1375,79 @@ finish_setup() {
 	echo "New clients can be added by running this script again."
 }
 
-select_menu_option() {
-	echo
-	echo "OpenVPN Manager"
-	echo
-	echo "CLIENT MANAGEMENT"
-	echo "   1) Add a new client"
-	echo "   2) Export client configuration"
-	echo "   3) List existing clients"
-	echo "   4) Revoke a client"
-	echo
-	echo "CLIENT SETTINGS"
-	echo "   5) Set per-client simultaneous connection limit"
-	echo "   6) Manage per-client username/password"
-	echo
-	echo "SERVER SETTINGS"
-	echo "   7) Change OpenVPN port"
-	echo
-	echo "SYSTEM"
-	echo "   8) Remove OpenVPN"
-	echo "   9) Exit"
-	read -rp "Option: " option
-	until [[ "$option" =~ ^[1-9]$ ]]; do
-		echo "$option: invalid selection."
-		read -rp "Option: " option
+terminal_clear() {
+	if [ -t 1 ] && [ "${TERM:-dumb}" != "dumb" ]; then printf '\033[H\033[2J'; else printf '\n'; fi
+}
+
+tui_server_summary() {
+	local server_ip os_name cpu_count ram_total vpn_status
+	server_ip=$(hostname -I 2>/dev/null | awk '{print $1}'); [ -n "$server_ip" ] || server_ip="Unknown"
+	os_name=$(. /etc/os-release 2>/dev/null; printf '%s' "${PRETTY_NAME:-Linux}")
+	cpu_count=$(getconf _NPROCESSORS_ONLN 2>/dev/null || printf '?')
+	ram_total=$(awk '/MemTotal/ {printf "%.1f GB", $2/1024/1024}' /proc/meminfo 2>/dev/null)
+	if [ -e "$OVPN_CONF" ]; then
+		if systemctl is-active --quiet openvpn-server@server.service 2>/dev/null || systemctl is-active --quiet openvpn@server.service 2>/dev/null; then vpn_status="Installed / Running"; else vpn_status="Installed / Stopped"; fi
+	else vpn_status="Not installed"; fi
+	printf '  Server IP   : %-34s\n' "$server_ip"
+	printf '  OS          : %-34.34s\n' "$os_name"
+	printf '  CPU / RAM   : %-34s\n' "$cpu_count cores / ${ram_total:-Unknown}"
+	printf '  OpenVPN     : %-34s\n' "$vpn_status"
+}
+
+# Arrow-key selector. MENU_SELECTION is the zero-based selected item.
+# Return 0 means Enter; return 1 means Esc.
+tui_select() {
+	local title="$1" hint="${2:-↑/↓ Move   Enter Select   Esc Back}"
+	shift 2
+	local -a items=("$@")
+	local selected=0 key key2 key3 i
+	[ "${#items[@]}" -gt 0 ] || return 1
+	while true; do
+		terminal_clear
+		printf '\033[1;36m'
+		printf '╔══════════════════════════════════════════════════════╗\n'
+		printf '║             OPENVPN PERSONAL MANAGER                ║\n'
+		printf '╠══════════════════════════════════════════════════════╣\n'
+		printf '\033[0m'
+		tui_server_summary
+		printf '╠══════════════════════════════════════════════════════╣\n'
+		printf '║  %-52.52s║\n' "$title"
+		printf '╟──────────────────────────────────────────────────────╢\n'
+		for ((i=0; i<${#items[@]}; i++)); do
+			if [ "$i" -eq "$selected" ]; then printf '\033[1;32m║  ❯ %-49.49s║\033[0m\n' "${items[$i]}"; else printf '║      %-46.46s║\n' "${items[$i]}"; fi
+		done
+		printf '╠══════════════════════════════════════════════════════╣\n'
+		printf '║  %-52.52s║\n' "$hint"
+		printf '╚══════════════════════════════════════════════════════╝\n'
+		IFS= read -rsn1 key || return 1
+		case "$key" in
+			$'\x1b')
+				key2=""
+				if IFS= read -rsn1 -t 0.12 key2 2>/dev/null; then
+					if [ "$key2" = "[" ]; then
+						key3=""; IFS= read -rsn1 -t 0.12 key3 2>/dev/null || true
+						case "$key3" in A) ((selected > 0)) && ((selected--)) ;; B) ((selected < ${#items[@]} - 1)) && ((selected++)) ;; esac
+					fi
+				else return 1; fi
+				;;
+			"") MENU_SELECTION=$selected; return 0 ;;
+			$'\n'|$'\r') MENU_SELECTION=$selected; return 0 ;;
+			"k"|"K") ((selected > 0)) && ((selected--)) ;;
+			"j"|"J") ((selected < ${#items[@]} - 1)) && ((selected++)) ;;
+		esac
 	done
 }
 
+select_initial_menu_option() {
+	local -a items=("Install OpenVPN" "Exit")
+	tui_select "MAIN MENU" "↑/↓ Navigate   Enter Select   Esc Exit" "${items[@]}" || return 1
+	[ "$MENU_SELECTION" -eq 0 ]
+}
+
+select_menu_option() {
+	local -a items=("Add a new client" "Export client configuration" "List existing clients" "Revoke a client" "Set per-client simultaneous connection limit" "Manage per-client username/password" "Change OpenVPN port" "Remove OpenVPN" "Exit")
+	if tui_select "OPENVPN MANAGEMENT" "↑/↓ Navigate   Enter Select   Esc Exit" "${items[@]}"; then option=$((MENU_SELECTION + 1)); else option=9; fi
+}
 show_clients() {
 	tail -n +2 /etc/openvpn/server/easy-rsa/pki/index.txt | grep "^V" | cut -d '=' -f 2 | nl -s ') '
 }
@@ -1685,6 +1731,7 @@ if [ "$remove_ovpn" = 1 ]; then
 fi
 
 if [[ ! -e "$OVPN_CONF" ]]; then
+	if ! select_initial_menu_option; then exit 0; fi
 	check_nftables
 	install_wget
 	install_iproute
@@ -1728,8 +1775,10 @@ if [[ ! -e "$OVPN_CONF" ]]; then
 	start_openvpn_service
 	new_client
 	finish_setup
+	printf "\nPress Enter to open the management menu..."
+	read -r _
+	exec "$0"
 else
-	show_header
 	while true; do
 		select_menu_option
 		case "$option" in
