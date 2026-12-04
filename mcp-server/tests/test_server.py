@@ -42,6 +42,28 @@ class ClientInventoryTests(unittest.TestCase):
             server._client_records()
 
 
+class DiagnosticsTests(unittest.TestCase):
+    def test_diagnostics_reads_client_inventory_once_and_counts_expired(self):
+        rows = [
+            {"name": "active", "status": "valid", "expires": "20301231235959Z"},
+            {"name": "old", "status": "expired", "expires": "20200101000000Z"},
+        ]
+        with (
+            patch.object(server, "_client_records", return_value=rows) as inventory,
+            patch.object(server, "_safe_config", return_value={}),
+            patch.object(server, "_service_units", return_value=[]),
+            patch.object(server, "_run") as run,
+        ):
+            run.return_value.stdout = ""
+            run.return_value.stderr = ""
+            output = server._local_diagnostics()
+
+        inventory.assert_called_once_with()
+        counts_text = output.split("=== CLIENT COUNTS ===\n", 1)[1]
+        counts = json.loads(counts_text)
+        self.assertEqual(counts, {"clients": 2, "valid": 1, "revoked": 0, "expired": 1})
+
+
 class ActionWrapperInventoryTests(unittest.TestCase):
     def test_embedded_parser_reads_tab_delimited_easy_rsa_index(self):
         wrapper = Path(__file__).parents[1] / "openvpn-mcp-action"
