@@ -121,7 +121,6 @@ mv -f "$TLS_DIR/privkey.pem.new" "$TLS_DIR/privkey.pem"
 mv -f "$TLS_DIR/fullchain.pem.new" "$TLS_DIR/fullchain.pem"
 
 TOKEN="$(python3 -c 'import secrets; print(secrets.token_urlsafe(48))')"
-install -d -o root -g "$SERVICE_USER" -m 0750 /etc
 cat > "$ENV_FILE" <<EOF
 OPENVPN_MCP_BEARER_TOKEN=$TOKEN
 OPENVPN_MCP_ALLOWED_HOSTS=$PUBLIC_IP:$PUBLIC_PORT
