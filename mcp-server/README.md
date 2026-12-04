@@ -5,7 +5,7 @@ An optional MCP control plane installed **on the same VPS as OpenVPN**. GitHub i
 ## Capabilities
 
 - Local VPS diagnostics, OpenVPN service status, safe server configuration summary, and client certificate inventory.
-- Approval-gated actions: add a client, revoke a client, and restart OpenVPN.
+- Approval-gated actions: add/revoke clients, restart OpenVPN, switch full/split routing, set client DNS, and set per-client simultaneous connection limits.
 - No arbitrary shell command execution. Privileged operations go through the root-owned `openvpn-mcp-action` allowlist wrapper.
 - Client private keys, `.ovpn` profiles, passwords, Easy-RSA private material, and credential databases are never returned by MCP tools.
 - MCP uses stdio and is connected to ChatGPT through OpenAI Secure MCP Tunnel. The MCP service is not exposed on a public port.
@@ -64,9 +64,12 @@ Supported approved actions in this release:
 | --- | --- |
 | `add_client` | Creates a client certificate and server-side profile; profile contents are not returned to AI |
 | `revoke_client` | Revokes a valid client certificate, regenerates the CRL and removes its server-side profile |
-| `restart_service` | Restarts the detected OpenVPN unit(s); active VPN sessions may be interrupted |
+| `restart_service` | Restarts the approved active OpenVPN unit(s); active VPN sessions may be interrupted |
+| `set_routing` | Switches between full and split tunnel, with configuration backup and rollback if restart fails |
+| `set_dns` | Changes DNS addresses pushed to clients, with backup and rollback if restart fails |
+| `set_client_limit` | Sets a client's simultaneous connection limit, with rollback if restart fails |
 
-Port, DNS, routing, authentication policy, firewall and uninstall changes are intentionally not exposed as MCP actions in this first remote-control release. They remain available through the existing interactive OpenVPN manager. Additional actions should be added with their own validation, impact preview, backup/rollback and verification.
+Port changes, username/password credential management, lockout policy, firewall changes and uninstall are intentionally not exposed as MCP actions in this first remote-control release. They remain available through the existing interactive OpenVPN manager. Additional actions should be added with their own validation, impact preview, backup/rollback and verification. They remain available through the existing interactive OpenVPN manager. Additional actions should be added with their own validation, impact preview, backup/rollback and verification.
 
 ## Useful commands
 
