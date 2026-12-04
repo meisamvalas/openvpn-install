@@ -1487,6 +1487,16 @@ tui_select() {
 	local -a items=("$@")
 	local selected=0 key key2 key3 i
 	[ "${#items[@]}" -gt 0 ] || return 1
+	if [ ! -t 0 ] || [ ! -t 1 ]; then
+		printf '%s\\n' "$title"
+		for ((i=0; i<${#items[@]}; i++)); do printf '  %d) %s\\n' "$((i+1))" "${items[$i]}"; done
+		printf 'Select a number (or 0 to cancel): '
+		IFS= read -r selected || return 1
+		[[ "$selected" =~ ^[0-9]+$ ]] || return 1
+		[ "$selected" -ge 1 ] && [ "$selected" -le "${#items[@]}" ] || return 1
+		MENU_SELECTION=$((selected - 1))
+		return 0
+	fi
 	while true; do
 		terminal_clear
 		printf '\033[1;36m'
