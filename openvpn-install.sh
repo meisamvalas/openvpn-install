@@ -433,6 +433,16 @@ cidr_info() {
 	CIDR_NETMASK="$(( (mask >> 24) & 255 )).$(( (mask >> 16) & 255 )).$(( (mask >> 8) & 255 )).$(( mask & 255 ))"
 }
 
+is_private_vpn_network() {
+	local value
+	cidr_info "$1" || return 1
+	value=$CIDR_START
+	(( (value >= 0x0A000000 && value <= 0x0AFFFFFF) ||
+	   (value >= 0xAC100000 && value <= 0xAC1FFFFF) ||
+	   (value >= 0xC0A80000 && value <= 0xC0A8FFFF) ||
+	   (value >= 0x64400000 && value <= 0x647FFFFF) ))
+}
+
 mask_to_prefix() {
 	local mask="$1" value bit prefix=0 zero_seen=0
 	value=$(ipv4_to_int "$mask") || return 1
@@ -493,7 +503,7 @@ select_subnets() {
 	echo "Recommendation: ${vpn_cidr} unless it overlaps a LAN, Docker, or existing VPN network."
 	read -rp "UDP / primary subnet [${vpn_cidr}]: " candidate
 	[ -n "$candidate" ] || candidate=${vpn_cidr}
-	until cidr_info "$candidate" && ! cidr_overlaps_local_network "$candidate"; do
+	until is_private_vpn_network "$candidate" && ! cidr_overlaps_local_network "$candidate"; do
 		echo "Invalid, non-canonical, or overlapping network. Choose another unused network."
 		read -rp "Primary subnet [${vpn_cidr}]: " candidate
 		[ -n "$candidate" ] || candidate=${vpn_cidr}
@@ -505,7 +515,7 @@ select_subnets() {
 		echo "Recommendation: ${tcp_cidr}."
 		read -rp "TCP subnet [${tcp_cidr}]: " second_candidate
 		[ -n "$second_candidate" ] || second_candidate=${tcp_cidr}
-		until cidr_info "$second_candidate" && ! cidr_overlaps_local_network "$second_candidate" && {
+		until is_private_vpn_network "$second_candidate" && ! cidr_overlaps_local_network "$second_candidate" && {
 			cidr_info "$vpn_cidr"; primary_start=$CIDR_START; primary_end=$CIDR_END
 			cidr_info "$second_candidate" && ! (( CIDR_START <= primary_end && primary_start <= CIDR_END ))
 		}; do
@@ -1186,6 +1196,10 @@ set -eu
 base="/etc/openvpn/server"
 cn="${common_name:-}"
 case "$cn" in ''|*[!A-Za-z0-9_-]*) exit 1 ;; esac
+db="$base/client-auth.db"
+if awk -F '\t' -v cn="$cn" '$1 == cn { found=1 } END { exit !found }' "$db"; then
+	[ -n "${username:-}" ] || exit 1
+fi
 session=$(printf '%s' "${proto:-unknown}_${trusted_ip:-unknown}_${trusted_port:-0}" | tr -c 'A-Za-z0-9_.-' '_')
 state="$base/client-limit-state"
 limits="$base/client-limits"
