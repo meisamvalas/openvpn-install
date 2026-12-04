@@ -1488,8 +1488,8 @@ tui_select() {
 	local selected=0 key key2 key3 i
 	[ "${#items[@]}" -gt 0 ] || return 1
 	if [ ! -t 0 ] || [ ! -t 1 ]; then
-		printf '%s\\n' "$title"
-		for ((i=0; i<${#items[@]}; i++)); do printf '  %d) %s\\n' "$((i+1))" "${items[$i]}"; done
+		printf '%s\n' "$title"
+		for ((i=0; i<${#items[@]}; i++)); do printf '  %d) %s\n' "$((i+1))" "${items[$i]}"; done
 		printf 'Select a number (or 0 to cancel): '
 		IFS= read -r selected || return 1
 		[[ "$selected" =~ ^[0-9]+$ ]] || return 1
