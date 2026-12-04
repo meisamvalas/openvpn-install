@@ -1825,7 +1825,7 @@ update_rclocal() {
 			cp -p /etc/rc.local "$backup" || return 1
 			printf 'present\n' > "$marker"
 		else
-			printf 'absent\\n' > "$marker"
+			printf 'absent\n' > "$marker"
 		fi
 	fi
 	ipt_cmd="systemctl restart openvpn-iptables.service"
@@ -2692,8 +2692,8 @@ else
 					print_remove_ovpn
 					remove_firewall_rules
 					disable_ovpn_service
-					remove_sysctl_rules
-					remove_rclocal_rules
+					remove_sysctl_rules || exiterr "Could not restore prior sysctl configuration; backups remain in /etc/openvpn/server."
+					remove_rclocal_rules || exiterr "Could not restore /etc/rc.local; backups remain in /etc/openvpn/server."
 					remove_pkgs || exiterr "OpenVPN package removal failed; inspect the package manager output."
 					print_ovpn_removed
 					exit 0
