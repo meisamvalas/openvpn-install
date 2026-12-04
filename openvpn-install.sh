@@ -793,25 +793,33 @@ select_first_client_limit() {
 }
 
 save_auth_policy() {
-	local tmp_policy tmp_length
+	local tmp_policy tmp_length backup_policy backup_length
 	ensure_client_control_scripts || return 1
-	tmp_policy=$(mktemp /etc/openvpn/server/auth-lockout-policy.XXXXXX) || return 1
-	tmp_length=$(mktemp /etc/openvpn/server/auth-password-min-length.XXXXXX) || { rm -f "$tmp_policy"; return 1; }
+	backup_policy=$(mktemp) || return 1
+	backup_length=$(mktemp) || { rm -f "$backup_policy"; return 1; }
+	cp -p /etc/openvpn/server/auth-lockout-policy "$backup_policy" || { rm -f "$backup_policy" "$backup_length"; return 1; }
+	cp -p /etc/openvpn/server/auth-password-min-length "$backup_length" || { rm -f "$backup_policy" "$backup_length"; return 1; }
+	tmp_policy=$(mktemp /etc/openvpn/server/auth-lockout-policy.XXXXXX) || { rm -f "$backup_policy" "$backup_length"; return 1; }
+	tmp_length=$(mktemp /etc/openvpn/server/auth-password-min-length.XXXXXX) || { rm -f "$tmp_policy" "$backup_policy" "$backup_length"; return 1; }
 	printf '%s %s\n' "$auth_attempt_limit" "$auth_lockout_seconds" > "$tmp_policy"
 	printf '%s\n' "$password_min_length" > "$tmp_length"
 	chown root:"$group_name" "$tmp_policy" "$tmp_length"
 	chmod 640 "$tmp_policy" "$tmp_length"
-	mv -f "$tmp_policy" /etc/openvpn/server/auth-lockout-policy || { rm -f "$tmp_policy" "$tmp_length"; return 1; }
-	mv -f "$tmp_length" /etc/openvpn/server/auth-password-min-length || { rm -f "$tmp_length"; return 1; }
+	mv -f "$tmp_policy" /etc/openvpn/server/auth-lockout-policy || { rm -f "$tmp_policy" "$tmp_length" "$backup_policy" "$backup_length"; return 1; }
+	if ! mv -f "$tmp_length" /etc/openvpn/server/auth-password-min-length; then
+		cp -p "$backup_policy" /etc/openvpn/server/auth-lockout-policy
+		rm -f "$tmp_length" "$backup_policy" "$backup_length"
+		return 1
+	fi
+	rm -f "$backup_policy" "$backup_length"
 }
-
 save_first_client_limit() {
 	local tmp
 	ensure_client_control_scripts || return 1
 	tmp=$(mktemp "/etc/openvpn/server/client-limits/$client.XXXXXX") || return 1
 	printf '%s\n' "$first_client_limit" > "$tmp"
 	chown root:"$group_name" "$tmp"; chmod 640 "$tmp"
-	mv -f "$tmp" "/etc/openvpn/server/client-limits/$client"
+	mv -f "$tmp" "/etc/openvpn/server/client-limits/$client" || { rm -f "$tmp"; return 1; }
 }
 
 select_first_client_auth() {
@@ -2104,7 +2112,11 @@ manage_auth_lockout_policy() {
 	printf '%s\n' "$new_min_length" > "$tmp_length"
 	chown root:"$group_name" "$tmp_policy" "$tmp_length"; chmod 640 "$tmp_policy" "$tmp_length"
 	mv -f "$tmp_policy" /etc/openvpn/server/auth-lockout-policy || { rm -f "$tmp_policy" "$tmp_length" "$backup_policy" "$backup_length"; return 1; }
-	mv -f "$tmp_length" /etc/openvpn/server/auth-password-min-length || { rm -f "$tmp_length" "$backup_policy" "$backup_length"; return 1; }
+	if ! mv -f "$tmp_length" /etc/openvpn/server/auth-password-min-length; then
+		cp -p "$backup_policy" /etc/openvpn/server/auth-lockout-policy
+		rm -f "$tmp_length" "$backup_policy" "$backup_length"
+		return 1
+	fi
 	auth_attempt_limit="$new_attempts"; auth_lockout_seconds=$((new_minutes * 60)); password_min_length="$new_min_length"
 	if restart_openvpn_service; then
 		rm -f "$backup_policy" "$backup_length"
