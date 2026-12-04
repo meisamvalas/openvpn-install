@@ -929,6 +929,9 @@ remove_pkgs() {
 			rm -rf /etc/openvpn/server
 		)
 	fi
+	# Clean only symlinks created by the openSUSE layout, plus OpenVPN runtime databases.
+	find /etc/openvpn -maxdepth 1 -type l -lname '/etc/openvpn/server/*' -delete 2>/dev/null || true
+	rm -f /etc/openvpn/ipp.txt /etc/openvpn/ipp-tcp.txt
 }
 
 create_firewall_rules() {
@@ -2327,7 +2330,7 @@ if [ "$remove_ovpn" = 1 ]; then
 		disable_ovpn_service
 		remove_sysctl_rules
 		remove_rclocal_rules
-		remove_pkgs
+		remove_pkgs || exiterr "OpenVPN package removal failed; inspect the package manager output."
 		print_ovpn_removed
 		exit 0
 	else
@@ -2441,7 +2444,7 @@ else
 					disable_ovpn_service
 					remove_sysctl_rules
 					remove_rclocal_rules
-					remove_pkgs
+					remove_pkgs || exiterr "OpenVPN package removal failed; inspect the package manager output."
 					print_ovpn_removed
 					exit 0
 				else
