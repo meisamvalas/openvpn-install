@@ -46,15 +46,15 @@ class ActionWrapperInventoryTests(unittest.TestCase):
     def test_embedded_parser_reads_tab_delimited_easy_rsa_index(self):
         wrapper = Path(__file__).parents[1] / "openvpn-mcp-action"
         source = wrapper.read_text(encoding="utf-8")
-        marker = '    python3 - "$index" <<\\'PY\\'\\n'
+        marker = "    python3 - \"$index\" <<'PY'\n"
         start = source.index(marker) + len(marker)
-        end = source.index("\\nPY\\n", start)
+        end = source.index("\nPY\n", start)
         parser = source[start:end]
 
         rows = (
-            "V\\t20301231235959Z\\t\\t01\\tunknown\\t/CN=valid-client\\n"
-            "R\\t20311231235959Z\\t20250101000000Z\\t02\\tunknown\\t/CN=revoked-client\\n"
-            "E\\t20200101000000Z\\t\\t03\\tunknown\\t/CN=expired-client\\n"
+            "V\t20301231235959Z\t\t01\tunknown\t/CN=valid-client\n"
+            "R\t20311231235959Z\t20250101000000Z\t02\tunknown\t/CN=revoked-client\n"
+            "E\t20200101000000Z\t\t03\tunknown\t/CN=expired-client\n"
         )
         with tempfile.NamedTemporaryFile("w", encoding="utf-8") as index:
             index.write(rows)
