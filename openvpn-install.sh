@@ -159,6 +159,13 @@ set_client_name() {
 
 parse_args() {
 	while [ "$#" -gt 0 ]; do
+		case "$1" in
+			--addclient|--exportclient|--revokeclient|--listenaddr|--serveraddr|--proto|--port|--clientname|--dns1|--dns2)
+				if [ "$#" -lt 2 ] || [ -z "$2" ] || [[ "$2" == -* ]]; then
+					show_usage "Option '$1' requires a value."
+				fi
+				;;
+		esac
 		case $1 in
 			--auto)
 				auto=1
@@ -445,7 +452,10 @@ Install options (optional):
 
 To customize options, you may also run this script without arguments.
 EOF
-	exit 1
+	if [ -n "$1" ]; then
+		exit 1
+	fi
+	exit 0
 }
 
 show_welcome() {
@@ -665,7 +675,7 @@ select_port() {
 		echo
 		echo "Which port should OpenVPN listen on?"
 		read -rp "Port [1194]: " port
-		until [[ -z "$port" || "$port" =~ ^[0-9]+$ && "$port" -le 65535 ]]; do
+		until [[ -z "$port" || "$port" =~ ^[0-9]+$ && "$port" -ge 1 && "$port" -le 65535 ]]; do
 			echo "$port: invalid port."
 			read -rp "Port [1194]: " port
 		done
