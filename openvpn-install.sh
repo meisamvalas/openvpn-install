@@ -1784,6 +1784,21 @@ update_sysctl() {
 	fi
 	conf_fwd="/etc/sysctl.d/99-openvpn-forward.conf"
 	conf_opt="/etc/sysctl.d/99-openvpn-optimize.conf"
+	local target backup marker
+	for target in "$conf_fwd" "$conf_opt"; do
+		case "$target" in
+			"$conf_fwd") backup="$state_dir/previous-forward-config"; marker="$state_dir/previous-forward-config-state" ;;
+			*) backup="$state_dir/previous-optimize-config"; marker="$state_dir/previous-optimize-config-state" ;;
+		esac
+		if [ ! -f "$marker" ]; then
+			if [ -e "$target" ] || [ -L "$target" ]; then
+				cp -p "$target" "$backup" || return 1
+				printf 'present\\n' > "$marker"
+			else
+				printf 'absent\\n' > "$marker"
+			fi
+		fi
+	done
 	echo 'net.ipv4.ip_forward=1' > "$conf_fwd"
 	if [[ -n "$ip6" ]]; then echo "net.ipv6.conf.all.forwarding=1" >> "$conf_fwd"; fi
 	: > "$conf_opt"
@@ -2361,7 +2376,30 @@ disable_ovpn_service() {
 }
 
 remove_sysctl_rules() {
-	rm -f /etc/sysctl.d/99-openvpn-forward.conf /etc/sysctl.d/99-openvpn-optimize.conf
+	local target backup marker previous_state
+	for target in /etc/sysctl.d/99-openvpn-forward.conf /etc/sysctl.d/99-openvpn-optimize.conf; do
+		case "$target" in
+			/etc/sysctl.d/99-openvpn-forward.conf)
+				backup="/etc/openvpn/server/previous-forward-config"
+				marker="/etc/openvpn/server/previous-forward-config-state"
+				;;
+			*)
+				backup="/etc/openvpn/server/previous-optimize-config"
+				marker="/etc/openvpn/server/previous-optimize-config-state"
+				;;
+		esac
+		if [ -r "$marker" ]; then
+			read -r previous_state < "$marker"
+			case "$previous_state" in
+				present) cp -p "$backup" "$target" || { echo "Warning: could not restore $target." >&2; return 1; } ;;
+				absent) rm -f "$target" ;;
+				*) echo "Warning: invalid sysctl backup state for $target." >&2; return 1 ;;
+			esac
+		else
+			# Compatibility with older installs that did not record pre-existing files.
+			rm -f "$target"
+		fi
+	done
 	# Restore only values changed by this installer. Never blindly disable forwarding:
 	# GRE, Backhaul, WireGuard, IPsec, containers or other routed services may need it.
 	if [ -r /etc/openvpn/server/previous-ip-forward ]; then
