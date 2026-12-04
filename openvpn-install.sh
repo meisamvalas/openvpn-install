@@ -580,6 +580,9 @@ show_config() {
 	esac
 	echo "  First client   : $client"
 	echo "  Certificate    : ${cert_days:-825} days"
+	echo "  Password policy: min ${password_min_length:-12} chars; ${auth_attempt_limit:-5} failures / $(( ${auth_lockout_seconds:-900} / 60 )) min lockout"
+	echo "  First client limit: ${first_client_limit:-1} simultaneous connection(s)"
+	echo "  Security       : AES-256-GCM, TLS 1.2+, tls-crypt"
 	if [ "$first_client_auth" = 1 ]; then echo "  Client auth    : Certificate + username/password"; else echo "  Client auth    : Certificate only"; fi
 	echo "  Routing mode   : ${routing_mode:-full} tunnel"
 	if [ "$protocol" = "both" ]; then echo "  Tunnel networks: UDP $vpn_cidr, TCP $tcp_cidr"; else echo "  Tunnel network : $vpn_cidr"; fi
@@ -813,9 +816,9 @@ select_first_client_auth() {
 					echo "Invalid username."
 					read -rp "Username: " first_client_username
 				done
-				read -rsp "Password (minimum 12 characters): " first_client_password; echo
-				until [ "${#first_client_password}" -ge 12 ]; do
-					echo "Use at least 12 characters."
+				read -rsp "Password (minimum ${password_min_length:-12} characters): " first_client_password; echo
+				until [ "${#first_client_password}" -ge "${password_min_length:-12}" ]; do
+					echo "Use at least ${password_min_length:-12} characters."
 					read -rsp "Password: " first_client_password; echo
 				done
 				local confirm_password
@@ -1241,7 +1244,9 @@ ensure_client_control_scripts() {
 	chown root:"$group_name" "$base/client-limit-state" "$base/client-limits" "$base/auth-failures"
 	chmod 2770 "$base/client-limit-state" "$base/client-limits" "$base/auth-failures"
 	if [ ! -s "$base/auth-lockout-policy" ]; then printf '5 900\n' > "$base/auth-lockout-policy"; fi
-	chown root:"$group_name" "$base/auth-lockout-policy"; chmod 640 "$base/auth-lockout-policy"
+	if [ ! -s "$base/auth-password-min-length" ]; then printf '12\n' > "$base/auth-password-min-length"; fi
+	chown root:"$group_name" "$base/auth-lockout-policy" "$base/auth-password-min-length"
+	chmod 640 "$base/auth-lockout-policy" "$base/auth-password-min-length"
 
 	cat > "$base/client-auth-verify.sh" <<'AUTH_EOF'
 #!/bin/bash
@@ -2321,6 +2326,18 @@ tcp_cidr="10.9.0.0/24"
 tcp_network="10.9.0.0"
 tcp_netmask="255.255.255.0"
 cert_days=825
+password_min_length=12
+auth_attempt_limit=5
+auth_lockout_seconds=900
+if [ -r /etc/openvpn/server/auth-password-min-length ]; then
+	read -r saved_password_min_length < /etc/openvpn/server/auth-password-min-length
+	[[ "$saved_password_min_length" =~ ^[0-9]+$ && "$saved_password_min_length" -ge 12 && "$saved_password_min_length" -le 64 ]] && password_min_length="$saved_password_min_length"
+fi
+if [ -r /etc/openvpn/server/auth-lockout-policy ]; then
+	read -r saved_attempts saved_lockout_seconds < /etc/openvpn/server/auth-lockout-policy
+	[[ "$saved_attempts" =~ ^[0-9]+$ && "$saved_attempts" -ge 1 && "$saved_attempts" -le 20 ]] && auth_attempt_limit="$saved_attempts"
+	[[ "$saved_lockout_seconds" =~ ^[0-9]+$ && "$saved_lockout_seconds" -ge 60 && "$saved_lockout_seconds" -le 86400 ]] && auth_lockout_seconds="$saved_lockout_seconds"
+fi
 if [ -r /etc/openvpn/server/cert-validity-days ]; then
 	read -r saved_cert_days < /etc/openvpn/server/cert-validity-days
 	[[ "$saved_cert_days" =~ ^[0-9]+$ && "$saved_cert_days" -ge 30 && "$saved_cert_days" -le 36500 ]] && cert_days="$saved_cert_days"
@@ -2443,8 +2460,10 @@ if [[ ! -e "$OVPN_CONF" ]]; then
 	select_dns
 	select_routing_mode
 	select_certificate_validity
+	select_auth_policy
 	enter_first_client_name
 	select_first_client_auth
+	select_first_client_limit
 	show_config
 	show_setup_ready
 	check_firewall
@@ -2455,7 +2474,9 @@ if [[ ! -e "$OVPN_CONF" ]]; then
 	install_easyrsa
 	create_pki_and_certs
 	create_server_config
+	save_auth_policy || exiterr "Could not save authentication policy."
 	save_first_client_auth || exiterr "Could not save first-client authentication credentials."
+	save_first_client_limit || exiterr "Could not save the first-client connection limit."
 	update_sysctl || exiterr "Could not enable IP forwarding."
 	create_firewall_rules || exiterr "Could not configure the firewall rules."
 	if [ "$os" != "openSUSE" ]; then
