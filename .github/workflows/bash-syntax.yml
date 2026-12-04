@@ -21,6 +21,26 @@ jobs:
           persist-credentials: false
       - name: Check installer syntax
         run: bash -n openvpn-install.sh
+      - name: Smoke-test command-line arguments
+        run: |
+          bash openvpn-install.sh --help > /tmp/openvpn-help.txt
+          grep -q -- '--addclient' /tmp/openvpn-help.txt
+          if bash openvpn-install.sh --port >/dev/null 2>&1; then
+            echo "Missing --port value was incorrectly accepted."
+            exit 1
+          fi
+          if bash openvpn-install.sh --addclient --auto >/dev/null 2>&1; then
+            echo "Missing --addclient value was incorrectly accepted."
+            exit 1
+          fi
+          if bash openvpn-install.sh --auto --port 0 >/dev/null 2>&1; then
+            echo "Port 0 was incorrectly accepted."
+            exit 1
+          fi
+          if bash openvpn-install.sh --auto --port 65536 >/dev/null 2>&1; then
+            echo "Port 65536 was incorrectly accepted."
+            exit 1
+          fi
       - name: Check project-owned download references
         run: |
           if grep -R -nE 'github.com/hwdsl2/openvpn-install|github.com/Nyr/openvpn-install|get.vpnsetup.net|hwdsl2/vpn-extras' README.md README-*.md docs/clients*.md .github/CONTRIBUTING.md .github/PULL_REQUEST_TEMPLATE.md .github/ISSUE_TEMPLATE openvpn-install.sh; then
