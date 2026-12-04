@@ -36,4 +36,5 @@ jobs:
         run: |
           bash -n openvpn-install.sh
           bash -n mcp-server/install.sh
+          bash -n mcp-server/configure-tunnel.sh
           bash -n mcp-server/openvpn-mcp-action
