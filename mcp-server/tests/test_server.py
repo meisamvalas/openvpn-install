@@ -75,3 +75,52 @@ class ProposalTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class HttpSecurityTests(unittest.IsolatedAsyncioTestCase):
+    async def _request(self, headers):
+        from openvpn_manager_mcp.http_server import PublicEndpointSecurity
+        calls = []
+        async def app(scope, receive, send):
+            calls.append("called")
+            await send({"type": "http.response.start", "status": 200, "headers": []})
+            await send({"type": "http.response.body", "body": b"ok"})
+        middleware = PublicEndpointSecurity(app, "a" * 64, {"198.51.100.10:8443"}, {"https://trusted.example"})
+        sent = []
+        async def send(message):
+            sent.append(message)
+        scope = {"type": "http", "path": "/mcp", "headers": headers}
+        async def receive():
+            return {"type": "http.request", "body": b"", "more_body": False}
+        await middleware(scope, receive, send)
+        return sent[0]["status"], calls
+
+    async def test_missing_bearer_is_rejected(self):
+        status, calls = await self._request([(b"host", b"198.51.100.10:8443")])
+        self.assertEqual(status, 401)
+        self.assertEqual(calls, [])
+
+    async def test_wrong_host_is_rejected(self):
+        status, calls = await self._request([
+            (b"host", b"attacker.example"),
+            (b"authorization", b"Bearer " + b"a" * 64),
+        ])
+        self.assertEqual(status, 421)
+        self.assertEqual(calls, [])
+
+    async def test_unapproved_origin_is_rejected(self):
+        status, calls = await self._request([
+            (b"host", b"198.51.100.10:8443"),
+            (b"origin", b"https://evil.example"),
+            (b"authorization", b"Bearer " + b"a" * 64),
+        ])
+        self.assertEqual(status, 403)
+        self.assertEqual(calls, [])
+
+    async def test_valid_bearer_and_host_reach_mcp(self):
+        status, calls = await self._request([
+            (b"host", b"198.51.100.10:8443"),
+            (b"authorization", b"Bearer " + b"a" * 64),
+        ])
+        self.assertEqual(status, 200)
+        self.assertEqual(calls, ["called"])
