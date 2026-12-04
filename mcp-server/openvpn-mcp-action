@@ -27,40 +27,21 @@ PY
 restart_services() {
   primary=""
   tcp=""
-  primary_active=0
-  tcp_active=0
   if systemctl is-active --quiet openvpn-server@server.service; then
     primary="openvpn-server@server.service"
-    primary_active=1
   elif systemctl is-active --quiet openvpn@server.service; then
     primary="openvpn@server.service"
-    primary_active=1
   fi
   if [ -f "$OVPN_DIR/server-tcp.conf" ]; then
     if systemctl is-active --quiet openvpn-server@server-tcp.service; then
       tcp="openvpn-server@server-tcp.service"
-      tcp_active=1
     elif systemctl is-active --quiet openvpn@server-tcp.service; then
       tcp="openvpn@server-tcp.service"
-      tcp_active=1
     fi
   fi
-  if [ "$primary_active" -eq 0 ] && [ "$tcp_active" -eq 0 ]; then
-    if systemctl cat openvpn-server@server.service >/dev/null 2>&1; then
-      primary="openvpn-server@server.service"
-      if [ -f "$OVPN_DIR/server-tcp.conf" ] && systemctl cat openvpn-server@server-tcp.service >/dev/null 2>&1; then
-        tcp="openvpn-server@server-tcp.service"
-      fi
-    elif systemctl cat openvpn@server.service >/dev/null 2>&1; then
-      primary="openvpn@server.service"
-      if [ -f "$OVPN_DIR/server-tcp.conf" ] && systemctl cat openvpn@server-tcp.service >/dev/null 2>&1; then
-        tcp="openvpn@server-tcp.service"
-      fi
-    fi
-  fi
-  [ -n "$primary" ] || [ -n "$tcp" ] || { echo "No supported OpenVPN service unit found." >&2; return 1; }
-  [ -z "$primary" ] || systemctl restart "$primary"
-  [ -z "$tcp" ] || systemctl restart "$tcp"
+  [ -n "$primary" ] || [ -n "$tcp" ] || { echo "No active OpenVPN service found; refusing to start a stopped instance as a side effect." >&2; return 1; }
+  [ -z "$primary" ] || systemctl restart "$primary" || return 1
+  [ -z "$tcp" ] || systemctl restart "$tcp" || return 1
   printf 'Restarted: %s %s\n' "$primary" "$tcp"
 }
 
