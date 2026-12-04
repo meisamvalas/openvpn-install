@@ -1601,11 +1601,21 @@ restart_openvpn_service() {
 	find /etc/openvpn/server/client-limit-state -maxdepth 1 -type f -name '*.session' -delete 2>/dev/null || true
 	find /etc/openvpn/server/auth-success -maxdepth 1 -type f -delete 2>/dev/null || true
 	if [ "$os" != "openSUSE" ]; then
-		systemctl restart openvpn-server@server.service || return 1
-		[ ! -f /etc/openvpn/server/server-tcp.conf ] || systemctl restart openvpn-server@server-tcp.service || return 1
+		systemctl enable --now openvpn-server@server.service || return 1
+		if [ -f /etc/openvpn/server/server-tcp.conf ]; then
+			systemctl enable --now openvpn-server@server-tcp.service || {
+				systemctl disable --now openvpn-server@server.service || true
+				return 1
+			}
+		fi
 	else
-		systemctl restart openvpn@server.service || return 1
-		[ ! -f /etc/openvpn/server/server-tcp.conf ] || systemctl restart openvpn@server-tcp.service || return 1
+		systemctl enable --now openvpn@server.service || return 1
+		if [ -f /etc/openvpn/server/server-tcp.conf ]; then
+			systemctl enable --now openvpn@server-tcp.service || {
+				systemctl disable --now openvpn@server.service || true
+				return 1
+			}
+		fi
 	fi
 }
 
