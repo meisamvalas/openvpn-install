@@ -1094,28 +1094,51 @@ client_auth_enabled() {
 
 ensure_client_control_scripts() {
 	local base="/etc/openvpn/server"
-	mkdir -p "$base/client-limit-state" "$base/client-limits"
-	chown root:"$group_name" "$base/client-limit-state" "$base/client-limits"
-	chmod 770 "$base/client-limit-state" "$base/client-limits"
+	mkdir -p "$base/client-limit-state" "$base/client-limits" "$base/auth-failures"
+	chown root:"$group_name" "$base/client-limit-state" "$base/client-limits" "$base/auth-failures"
+	chmod 2770 "$base/client-limit-state" "$base/client-limits" "$base/auth-failures"
+	if [ ! -s "$base/auth-lockout-policy" ]; then printf '5 900\n' > "$base/auth-lockout-policy"; fi
+	chown root:"$group_name" "$base/auth-lockout-policy"; chmod 640 "$base/auth-lockout-policy"
 
 	cat > "$base/client-auth-verify.sh" <<'AUTH_EOF'
 #!/bin/bash
 set -eu
-db="/etc/openvpn/server/client-auth.db"
+base="/etc/openvpn/server"
+db="$base/client-auth.db"
 cn="${common_name:-}"
-[ -n "$cn" ] && [ -r "$db" ] && [ -r "$1" ] || exit 1
+case "$cn" in ''|*[!A-Za-z0-9_-]*) exit 1 ;; esac
+[ -r "$db" ] && [ -r "$1" ] || exit 1
 username=$(sed -n '1p' "$1")
 password=$(sed -n '2p' "$1")
 expected_user=$(awk -F '\t' -v cn="$cn" '$1 == cn { print $2; exit }' "$db")
 expected_hash=$(awk -F '\t' -v cn="$cn" '$1 == cn { print $3; exit }' "$db")
 [ -n "$expected_user" ] && [ -n "$expected_hash" ] || exit 1
-[ "$username" = "$expected_user" ] || exit 1
+attempt_limit=5; lock_seconds=900
+if [ -r "$base/auth-lockout-policy" ]; then read -r attempt_limit lock_seconds < "$base/auth-lockout-policy" || true; fi
+[[ "$attempt_limit" =~ ^[1-9][0-9]*$ && "$attempt_limit" -le 20 ]] || attempt_limit=5
+[[ "$lock_seconds" =~ ^[1-9][0-9]*$ && "$lock_seconds" -le 86400 ]] || lock_seconds=900
+state="$base/auth-failures/$cn"
+exec 9>"$state.lock"
+flock -x 9
+now=$(date +%s)
+last=0; failures=0
+if [ -r "$state" ]; then read -r last failures < "$state" || true; fi
+[[ "$last" =~ ^[0-9]+$ ]] || last=0
+[[ "$failures" =~ ^[0-9]+$ ]] || failures=0
+if (( failures >= attempt_limit && now - last < lock_seconds )); then exit 1; fi
+if (( now - last >= lock_seconds )); then failures=0; fi
 salt=$(printf '%s' "$expected_hash" | cut -d '$' -f 3)
-[ -n "$salt" ] || exit 1
-actual_hash=$(printf '%s' "$password" | openssl passwd -6 -salt "$salt" -stdin) || exit 1
-[ "$actual_hash" = "$expected_hash" ]
+actual_hash=$(printf '%s' "$password" | openssl passwd -6 -salt "$salt" -stdin 2>/dev/null) || actual_hash=""
+if [ "$username" = "$expected_user" ] && [ -n "$salt" ] && [ "$actual_hash" = "$expected_hash" ]; then
+	rm -f "$state"
+	exit 0
+fi
+failures=$((failures + 1))
+tmp=$(mktemp "$base/auth-failures/$cn.XXXXXX")
+printf '%s %s\n' "$now" "$failures" > "$tmp"
+mv -f "$tmp" "$state"
+exit 1
 AUTH_EOF
-
 	cat > "$base/client-connect.sh" <<'CONNECT_EOF'
 #!/bin/bash
 set -eu
