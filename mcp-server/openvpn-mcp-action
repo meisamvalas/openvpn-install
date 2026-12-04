@@ -58,7 +58,7 @@ import sys
 records = []
 with open(sys.argv[1], encoding="utf-8", errors="replace") as source:
     for line in source:
-        fields = line.rstrip("\\n").split("\\t")
+        fields = line.rstrip("\n").split("\t")
         if len(fields) < 6 or fields[0] not in ("V", "R", "E"):
             continue
         match = re.search(r"/CN=([^/]+)", fields[5])
