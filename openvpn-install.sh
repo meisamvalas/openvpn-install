@@ -410,6 +410,75 @@ detect_ip() {
 	fi
 }
 
+ipv4_to_int() {
+	local a b c d
+	IFS=. read -r a b c d <<< "$1"
+	[[ "$a" =~ ^[0-9]{1,3}$ && "$b" =~ ^[0-9]{1,3}$ && "$c" =~ ^[0-9]{1,3}$ && "$d" =~ ^[0-9]{1,3}$ ]] || return 1
+	(( a <= 255 && b <= 255 && c <= 255 && d <= 255 )) || return 1
+	printf '%s' "$(( (10#$a << 24) | (10#$b << 16) | (10#$c << 8) | 10#$d ))"
+}
+
+cidr_info() {
+	local cidr="$1" address prefix value mask start end
+	[[ "$cidr" =~ ^([0-9]{1,3}[.]){3}[0-9]{1,3}/([0-9]{1,2})$ ]] || return 1
+	address="\${cidr%/*}"; prefix="\${cidr##*/}"
+	[[ "$prefix" =~ ^[0-9]+$ ]] && (( prefix >= 16 && prefix <= 29 )) || return 1
+	value=$(ipv4_to_int "$address") || return 1
+	mask=$(( (0xFFFFFFFF << (32 - prefix)) & 0xFFFFFFFF ))
+	start=$(( value & mask ))
+	(( value == start )) || return 1
+	end=$(( start | (0xFFFFFFFF ^ mask) ))
+	CIDR_START=$start; CIDR_END=$end
+	CIDR_NETWORK="$(( (start >> 24) & 255 )).$(( (start >> 16) & 255 )).$(( (start >> 8) & 255 )).$(( start & 255 ))"
+	CIDR_NETMASK="$(( (mask >> 24) & 255 )).$(( (mask >> 16) & 255 )).$(( (mask >> 8) & 255 )).$(( mask & 255 ))"
+}
+
+cidr_overlaps_local_network() {
+	local candidate="$1" candidate_start candidate_end route
+	cidr_info "$candidate" || return 0
+	candidate_start=$CIDR_START; candidate_end=$CIDR_END
+	while read -r route; do
+		[[ "$route" == */* ]] || continue
+		if cidr_info "$route" 2>/dev/null; then
+			if (( candidate_start <= CIDR_END && CIDR_START <= candidate_end )); then return 0; fi
+		fi
+	done < <({ ip -o -4 route show table all 2>/dev/null | awk '$1 != "default" {print $1}'; ip -o -4 addr show 2>/dev/null | awk '{print $4}'; } | sort -u)
+	return 1
+}
+
+select_subnets() {
+	local candidate second_candidate primary_start primary_end
+	echo
+	echo "Choose the VPN IPv4 subnet (CIDR /16 through /29)."
+	echo "Recommendation: ${vpn_cidr} unless it overlaps a LAN, Docker, or existing VPN network."
+	read -rp "UDP / primary subnet [${vpn_cidr}]: " candidate
+	[ -n "$candidate" ] || candidate=${vpn_cidr}
+	until cidr_info "$candidate" && ! cidr_overlaps_local_network "$candidate"; do
+		echo "Invalid, non-canonical, or overlapping network. Choose another unused network."
+		read -rp "Primary subnet [${vpn_cidr}]: " candidate
+		[ -n "$candidate" ] || candidate=${vpn_cidr}
+	done
+	vpn_cidr="$candidate"; cidr_info "$vpn_cidr"; vpn_network="$CIDR_NETWORK"; vpn_netmask="$CIDR_NETMASK"
+	if [ "$protocol" = "both" ]; then
+		echo
+		echo "Choose a separate, non-overlapping subnet for the TCP instance."
+		echo "Recommendation: ${tcp_cidr}."
+		read -rp "TCP subnet [${tcp_cidr}]: " second_candidate
+		[ -n "$second_candidate" ] || second_candidate=${tcp_cidr}
+		until cidr_info "$second_candidate" && ! cidr_overlaps_local_network "$second_candidate" && {
+			cidr_info "$vpn_cidr"; primary_start=$CIDR_START; primary_end=$CIDR_END
+			cidr_info "$second_candidate" && ! (( CIDR_START <= primary_end && primary_start <= CIDR_END ))
+		}; do
+			echo "Invalid or overlapping TCP network. Choose another unused network."
+			read -rp "TCP subnet [${tcp_cidr}]: " second_candidate
+			[ -n "$second_candidate" ] || second_candidate=${tcp_cidr}
+		done
+		tcp_cidr="$second_candidate"; cidr_info "$tcp_cidr"; tcp_network="$CIDR_NETWORK"; tcp_netmask="$CIDR_NETMASK"
+	else
+		tcp_cidr=""; tcp_network=""; tcp_netmask=""
+	fi
+}
+
 check_nat_ip() {
 	# If $ip is a private IP address, the server must be behind NAT
 	if check_pvt_ip "$ip"; then
@@ -455,7 +524,7 @@ show_config() {
 	echo "  Certificate    : ${cert_days:-3650} days"
 	if [ "$first_client_auth" = 1 ]; then echo "  Client auth    : Certificate + username/password"; else echo "  Client auth    : Certificate only"; fi
 	echo "  Routing mode   : ${routing_mode:-full} tunnel"
-	if [ "$protocol" = "both" ]; then echo "  Tunnel networks: UDP 10.8.0.0/24, TCP 10.9.0.0/24"; else echo "  Tunnel network : 10.8.0.0/24"; fi
+	if [ "$protocol" = "both" ]; then echo "  Tunnel networks: UDP $vpn_cidr, TCP $tcp_cidr"; else echo "  Tunnel network : $vpn_cidr"; fi
 }
 
 detect_ipv6() {
@@ -785,7 +854,7 @@ remove_pkgs() {
 }
 
 create_firewall_rules() {
-	local tcp_subnet="10.9.0.0/24"
+	local tcp_subnet="${tcp_cidr}"
 	if systemctl is-active --quiet firewalld.service; then
 		if [ "$protocol" = "both" ]; then
 			for proto in udp tcp; do
@@ -796,10 +865,10 @@ create_firewall_rules() {
 			firewall-cmd -q --add-port="$port"/"$protocol"
 			firewall-cmd -q --permanent --add-port="$port"/"$protocol"
 		fi
-		firewall-cmd -q --zone=trusted --add-source=10.8.0.0/24
-		firewall-cmd -q --permanent --zone=trusted --add-source=10.8.0.0/24
-		firewall-cmd -q --direct --add-rule ipv4 nat POSTROUTING 0 -s 10.8.0.0/24 ! -d 10.8.0.0/24 -j MASQUERADE
-		firewall-cmd -q --permanent --direct --add-rule ipv4 nat POSTROUTING 0 -s 10.8.0.0/24 ! -d 10.8.0.0/24 -j MASQUERADE
+		firewall-cmd -q --zone=trusted --add-source=${vpn_cidr}
+		firewall-cmd -q --permanent --zone=trusted --add-source=${vpn_cidr}
+		firewall-cmd -q --direct --add-rule ipv4 nat POSTROUTING 0 -s ${vpn_cidr} ! -d ${vpn_cidr} -j MASQUERADE
+		firewall-cmd -q --permanent --direct --add-rule ipv4 nat POSTROUTING 0 -s ${vpn_cidr} ! -d ${vpn_cidr} -j MASQUERADE
 		if [ "$protocol" = "both" ]; then
 			firewall-cmd -q --zone=trusted --add-source="$tcp_subnet"
 			firewall-cmd -q --permanent --zone=trusted --add-source="$tcp_subnet"
@@ -826,23 +895,23 @@ After=network-online.target
 Wants=network-online.target
 [Service]
 Type=oneshot
-ExecStart=$iptables_path -w 5 -t nat -A POSTROUTING -s 10.8.0.0/24 ! -d 10.8.0.0/24 -j MASQUERADE
+ExecStart=$iptables_path -w 5 -t nat -A POSTROUTING -s ${vpn_cidr} ! -d ${vpn_cidr} -j MASQUERADE
 ExecStart=$iptables_path -w 5 -I INPUT -p $([ "$protocol" = "both" ] && echo udp || echo "$protocol") --dport $port -j ACCEPT
-ExecStart=$iptables_path -w 5 -I FORWARD -s 10.8.0.0/24 -j ACCEPT
+ExecStart=$iptables_path -w 5 -I FORWARD -s ${vpn_cidr} -j ACCEPT
 ExecStart=$iptables_path -w 5 -I FORWARD -m state --state RELATED,ESTABLISHED -j ACCEPT
-ExecStop=$iptables_path -w 5 -t nat -D POSTROUTING -s 10.8.0.0/24 ! -d 10.8.0.0/24 -j MASQUERADE
+ExecStop=$iptables_path -w 5 -t nat -D POSTROUTING -s ${vpn_cidr} ! -d ${vpn_cidr} -j MASQUERADE
 ExecStop=$iptables_path -w 5 -D INPUT -p $([ "$protocol" = "both" ] && echo udp || echo "$protocol") --dport $port -j ACCEPT
-ExecStop=$iptables_path -w 5 -D FORWARD -s 10.8.0.0/24 -j ACCEPT
+ExecStop=$iptables_path -w 5 -D FORWARD -s ${vpn_cidr} -j ACCEPT
 ExecStop=$iptables_path -w 5 -D FORWARD -m state --state RELATED,ESTABLISHED -j ACCEPT
 EOF
 		if [ "$protocol" = "both" ]; then
 			cat >> /etc/systemd/system/openvpn-iptables.service <<EOF
 ExecStart=$iptables_path -w 5 -I INPUT -p tcp --dport $port -j ACCEPT
-ExecStart=$iptables_path -w 5 -t nat -A POSTROUTING -s 10.9.0.0/24 ! -d 10.9.0.0/24 -j MASQUERADE
-ExecStart=$iptables_path -w 5 -I FORWARD -s 10.9.0.0/24 -j ACCEPT
+ExecStart=$iptables_path -w 5 -t nat -A POSTROUTING -s ${tcp_cidr} ! -d ${tcp_cidr} -j MASQUERADE
+ExecStart=$iptables_path -w 5 -I FORWARD -s ${tcp_cidr} -j ACCEPT
 ExecStop=$iptables_path -w 5 -D INPUT -p tcp --dport $port -j ACCEPT
-ExecStop=$iptables_path -w 5 -t nat -D POSTROUTING -s 10.9.0.0/24 ! -d 10.9.0.0/24 -j MASQUERADE
-ExecStop=$iptables_path -w 5 -D FORWARD -s 10.9.0.0/24 -j ACCEPT
+ExecStop=$iptables_path -w 5 -t nat -D POSTROUTING -s ${tcp_cidr} ! -d ${tcp_cidr} -j MASQUERADE
+ExecStop=$iptables_path -w 5 -D FORWARD -s ${tcp_cidr} -j ACCEPT
 EOF
 		fi
 		if [[ -n "$ip6" ]]; then
@@ -863,7 +932,7 @@ WantedBy=multi-user.target" >> /etc/systemd/system/openvpn-iptables.service
 }
 
 remove_firewall_rules() {
-	local port protocol tcp_subnet="10.9.0.0/24"
+	local port protocol tcp_subnet="${tcp_cidr}"
 	port=$(awk '$1 == "port" {print $2; exit}' "$OVPN_CONF")
 	protocol=$(awk '$1 == "proto" {print $2; exit}' "$OVPN_CONF")
 	[ ! -f /etc/openvpn/server/server-tcp.conf ] || protocol=both
@@ -881,10 +950,10 @@ remove_firewall_rules() {
 			firewall-cmd -q --remove-port="$port"/"$protocol"
 			firewall-cmd -q --permanent --remove-port="$port"/"$protocol"
 		fi
-		firewall-cmd -q --zone=trusted --remove-source=10.8.0.0/24
-		firewall-cmd -q --permanent --zone=trusted --remove-source=10.8.0.0/24
-		firewall-cmd -q --direct --remove-rule ipv4 nat POSTROUTING 0 -s 10.8.0.0/24 ! -d 10.8.0.0/24 -j MASQUERADE
-		firewall-cmd -q --permanent --direct --remove-rule ipv4 nat POSTROUTING 0 -s 10.8.0.0/24 ! -d 10.8.0.0/24 -j MASQUERADE
+		firewall-cmd -q --zone=trusted --remove-source=${vpn_cidr}
+		firewall-cmd -q --permanent --zone=trusted --remove-source=${vpn_cidr}
+		firewall-cmd -q --direct --remove-rule ipv4 nat POSTROUTING 0 -s ${vpn_cidr} ! -d ${vpn_cidr} -j MASQUERADE
+		firewall-cmd -q --permanent --direct --remove-rule ipv4 nat POSTROUTING 0 -s ${vpn_cidr} ! -d ${vpn_cidr} -j MASQUERADE
 		if grep -qs "server-ipv6" "$OVPN_CONF"; then
 			firewall-cmd -q --zone=trusted --remove-source=fddd:1194:1194:1194::/64
 			firewall-cmd -q --permanent --zone=trusted --remove-source=fddd:1194:1194:1194::/64
@@ -1269,7 +1338,7 @@ dh dh.pem
 auth SHA256
 tls-crypt tc.key
 topology subnet
-server 10.8.0.0 255.255.255.0" > "$OVPN_CONF"
+server ${vpn_network} ${vpn_netmask}" > "$OVPN_CONF"
 	# IPv6
 	if [[ -z "$ip6" ]]; then
 		echo 'push "block-ipv6"' >> "$OVPN_CONF"
@@ -1300,7 +1369,7 @@ crl-verify crl.pem" >> "$OVPN_CONF"
 		sed -i \
 			-e 's/^proto udp$/proto tcp-server/' \
 			-e 's/^dev tun$/dev tun1/' \
-			-e 's/^server 10\.8\.0\.0 255\.255\.255\.0$/server 10.9.0.0 255.255.255.0/' \
+			-e "s/^server \${vpn_network} \${vpn_netmask}$/server \${tcp_network} \${tcp_netmask}/" \
 			-e 's/^ifconfig-pool-persist ipp\.txt$/ifconfig-pool-persist ipp-tcp.txt/' \
 			-e '/^explicit-exit-notify$/d' \
 			-e '/^push "ifconfig-ipv6 /d' \
@@ -1814,6 +1883,12 @@ export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 OVPN_CONF="/etc/openvpn/server/server.conf"
 
 auto=0
+vpn_cidr="10.8.0.0/24"
+vpn_network="10.8.0.0"
+vpn_netmask="255.255.255.0"
+tcp_cidr="10.9.0.0/24"
+tcp_network="10.9.0.0"
+tcp_netmask="255.255.255.0"
 cert_days=3650
 if [ -r /etc/openvpn/server/cert-validity-days ]; then
 	read -r saved_cert_days < /etc/openvpn/server/cert-validity-days
@@ -1931,6 +2006,7 @@ if [[ ! -e "$OVPN_CONF" ]]; then
 	fi
 	detect_ipv6
 	select_protocol
+	select_subnets
 	select_port
 	select_dns
 	select_routing_mode
