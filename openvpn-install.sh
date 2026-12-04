@@ -629,7 +629,7 @@ port_is_available() {
 			tcp) socket_output=$(ss -H -ltn 2>/dev/null) || return 1 ;;
 			*) echo "Unsupported transport protocol: $transport" >&2; return 1 ;;
 		esac
-		if printf '%s\\n' "$socket_output" | awk -v p="$port" '
+		if printf '%s\n' "$socket_output" | awk -v p="$port" '
 			{
 				local_endpoint=$4
 				sub(/^.*:/, "", local_endpoint)
