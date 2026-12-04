@@ -52,7 +52,11 @@ tar -xzf "$ARCHIVE" -C "$TMP_DIR/source" --strip-components=1
 [[ -f "$TMP_DIR/source/mcp-server/pyproject.toml" ]] || { echo "MCP source archive is incomplete." >&2; exit 1; }
 
 id "$SERVICE_USER" >/dev/null 2>&1 || useradd --system --user-group --home-dir /var/lib/openvpn-manager-mcp --create-home --shell /usr/sbin/nologin "$SERVICE_USER"
-if getent group adm >/dev/null 2>&1; then usermod -a -G adm "$SERVICE_USER"; fi
+SUPPLEMENTARY_GROUP_SETTING=""
+if getent group adm >/dev/null 2>&1; then
+  usermod -a -G adm "$SERVICE_USER"
+  SUPPLEMENTARY_GROUP_SETTING="SupplementaryGroups=adm"
+fi
 install -d -o root -g root -m 0755 "$APP_DIR"
 cp -a "$TMP_DIR/source/mcp-server/." "$APP_DIR/"
 python3 -m venv "$APP_DIR/.venv"
@@ -97,6 +101,15 @@ openssl x509 -in "$CERT_DIR/fullchain.pem" -noout -checkip "$PUBLIC_IP" >/dev/nu
   exit 1
 }
 
+# Certbot keeps private keys root-only. Copy a dedicated group-readable runtime
+# key so only the unprivileged MCP service group can read it.
+TLS_DIR="/etc/openvpn-manager-mcp/tls"
+install -d -o root -g "$SERVICE_USER" -m 0750 "$TLS_DIR"
+install -o root -g "$SERVICE_USER" -m 0640 "$CERT_DIR/privkey.pem" "$TLS_DIR/privkey.pem.new"
+install -o root -g "$SERVICE_USER" -m 0644 "$CERT_DIR/fullchain.pem" "$TLS_DIR/fullchain.pem.new"
+mv -f "$TLS_DIR/privkey.pem.new" "$TLS_DIR/privkey.pem"
+mv -f "$TLS_DIR/fullchain.pem.new" "$TLS_DIR/fullchain.pem"
+
 TOKEN="$(python3 -c 'import secrets; print(secrets.token_urlsafe(48))')"
 install -d -o root -g "$SERVICE_USER" -m 0750 /etc
 cat > "$ENV_FILE" <<EOF
@@ -104,16 +117,21 @@ OPENVPN_MCP_BEARER_TOKEN=$TOKEN
 OPENVPN_MCP_ALLOWED_HOSTS=$PUBLIC_IP:$PUBLIC_PORT
 OPENVPN_MCP_ALLOWED_ORIGINS=
 OPENVPN_MCP_PORT=$PUBLIC_PORT
-OPENVPN_MCP_TLS_CERT=$CERT_DIR/fullchain.pem
-OPENVPN_MCP_TLS_KEY=$CERT_DIR/privkey.pem
+OPENVPN_MCP_TLS_CERT=$TLS_DIR/fullchain.pem
+OPENVPN_MCP_TLS_KEY=$TLS_DIR/privkey.pem
 OPENVPN_MCP_ENABLE_VPS_WRITES=false
 EOF
 chown root:"$SERVICE_USER" "$ENV_FILE"
 chmod 0640 "$ENV_FILE"
 
-cat > /usr/local/sbin/openvpn-mcp-cert-deploy <<'HOOK'
+cat > /usr/local/sbin/openvpn-mcp-cert-deploy <<HOOK
 #!/usr/bin/env bash
 set -euo pipefail
+LINEAGE="${RENEWED_LINEAGE:-$CERT_DIR}"
+install -o root -g $SERVICE_USER -m 0640 "$LINEAGE/privkey.pem" "$TLS_DIR/privkey.pem.new"
+install -o root -g $SERVICE_USER -m 0644 "$LINEAGE/fullchain.pem" "$TLS_DIR/fullchain.pem.new"
+mv -f "$TLS_DIR/privkey.pem.new" "$TLS_DIR/privkey.pem"
+mv -f "$TLS_DIR/fullchain.pem.new" "$TLS_DIR/fullchain.pem"
 systemctl try-restart openvpn-manager-mcp.service
 HOOK
 chmod 0755 /usr/local/sbin/openvpn-mcp-cert-deploy
@@ -128,7 +146,7 @@ Wants=network-online.target
 Type=simple
 User=$SERVICE_USER
 Group=$SERVICE_USER
-SupplementaryGroups=adm
+${SUPPLEMENTARY_GROUP_SETTING}
 EnvironmentFile=$ENV_FILE
 WorkingDirectory=$APP_DIR
 ExecStart=$APP_DIR/.venv/bin/openvpn-manager-mcp-http
