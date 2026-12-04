@@ -452,6 +452,7 @@ show_config() {
 		7) echo "  Client DNS     : $dns1, $dns2" ;;
 	esac
 	echo "  First client   : $client"
+	echo "  Certificate    : \${cert_days:-3650} days"
 	echo "  Routing mode   : \${routing_mode:-full} tunnel"
 	if [ "$protocol" = "both" ]; then echo "  Tunnel networks: UDP 10.8.0.0/24, TCP 10.9.0.0/24"; else echo "  Tunnel network : 10.8.0.0/24"; fi
 }
@@ -511,6 +512,23 @@ enter_custom_dns() {
 		echo "Invalid DNS server."
 		read -rp "Enter secondary DNS server (Enter to skip): " dns2
 	done
+}
+
+select_certificate_validity() {
+	if [ "$auto" = 0 ]; then
+		echo
+		echo "Certificate lifetime for the server and first client:"
+		echo "Recommendation: 3650 days (10 years); shorter periods improve rotation hygiene."
+		read -rp "Validity in days [3650]: " cert_days
+		[[ -z "$cert_days" ]] && cert_days=3650
+		until [[ "$cert_days" =~ ^[0-9]+$ && "$cert_days" -ge 30 && "$cert_days" -le 36500 ]]; do
+			echo "Enter a whole number from 30 to 36500."
+			read -rp "Validity in days [3650]: " cert_days
+			[[ -z "$cert_days" ]] && cert_days=3650
+		done
+	else
+		cert_days=3650
+	fi
 }
 
 select_routing_mode() {
@@ -850,13 +868,15 @@ install_easyrsa() {
 
 create_pki_and_certs() {
 	cd /etc/openvpn/server/easy-rsa/ || exit 1
+	printf '%s\n' "$cert_days" > /etc/openvpn/server/cert-validity-days
+	chmod 600 /etc/openvpn/server/cert-validity-days
 	(
 		set -x
 		# Create the PKI, set up the CA and the server and client certificates
 		./easyrsa --batch init-pki >/dev/null
 		./easyrsa --batch build-ca nopass >/dev/null 2>&1
-		./easyrsa --batch --days=3650 build-server-full server nopass >/dev/null 2>&1
-		./easyrsa --batch --days=3650 build-client-full "$client" nopass >/dev/null 2>&1
+			./easyrsa --batch --days="$cert_days" build-server-full server nopass >/dev/null 2>&1
+		./easyrsa --batch --days="$cert_days" build-client-full "$client" nopass >/dev/null 2>&1
 		./easyrsa --batch --days=3650 gen-crl >/dev/null 2>&1
 	)
 	# Move the stuff we need
@@ -1569,7 +1589,7 @@ build_client_config() {
 	cd /etc/openvpn/server/easy-rsa/ || exit 1
 	(
 		set -x
-		./easyrsa --batch --days=3650 build-client-full "$client" nopass >/dev/null 2>&1
+		./easyrsa --batch --days="\${cert_days:-3650}" build-client-full "$client" nopass >/dev/null 2>&1
 	)
 }
 
@@ -1856,6 +1876,7 @@ if [[ ! -e "$OVPN_CONF" ]]; then
 	select_port
 	select_dns
 	select_routing_mode
+	select_certificate_validity
 	enter_first_client_name
 	show_config
 	show_setup_ready
