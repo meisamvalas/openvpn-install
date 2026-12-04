@@ -667,8 +667,8 @@ select_certificate_validity() {
 		[[ -z "$cert_days" ]] && cert_days=825
 		until [[ "$cert_days" =~ ^[0-9]+$ && "$cert_days" -ge 30 && "$cert_days" -le 36500 ]]; do
 			echo "Enter a whole number from 30 to 36500."
-			read -rp "Validity in days [3650]: " cert_days
-			[[ -z "$cert_days" ]] && cert_days=3650
+			read -rp "Validity in days [825]: " cert_days
+			[[ -z "$cert_days" ]] && cert_days=825
 		done
 	else
 		cert_days=825
@@ -1742,6 +1742,8 @@ remote-cert-tls server
 auth SHA256
 cipher AES-256-GCM
 ignore-unknown-option block-outside-dns block-ipv6
+auth-nocache
+tls-version-min 1.2
 verb 3" > /etc/openvpn/server/client-common.txt
 	fi
 }
