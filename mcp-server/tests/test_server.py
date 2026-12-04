@@ -16,17 +16,26 @@ class ClientNameTests(unittest.TestCase):
 
 
 class ClientInventoryTests(unittest.TestCase):
-    @patch.object(server.Path, "is_file", return_value=True)
-    @patch.object(server.Path, "read_text", return_value=(
-        "V\t20301231235959Z\t\t01\tunknown\t/CN=valid-client\n"
-        "R\t20301231235959Z\t250101000000Z\t02\tunknown\t/CN=revoked-client\n"))
-    def test_parses_only_certificate_metadata(self, _read, _exists):
+    @patch.object(server, "_run")
+    def test_uses_privileged_allowlisted_helper_for_sanitized_metadata(self, run):
+        run.return_value.returncode = 0
+        run.return_value.stdout = json.dumps([
+            {"name": "valid-client", "status": "valid", "expires": "20301231235959Z"},
+            {"name": "revoked-client", "status": "revoked", "expires": "20301231235959Z"},
+        ])
         rows = server._client_records()
         self.assertEqual(rows[0]["name"], "valid-client")
         self.assertEqual(rows[0]["status"], "valid")
         self.assertEqual(rows[1]["status"], "revoked")
+        self.assertEqual(run.call_args.args[0], ["sudo", "-n", server.ACTION_WRAPPER, "list-clients"])
         self.assertNotIn("private_key", rows[0])
 
+    @patch.object(server, "_run")
+    def test_rejects_unexpected_inventory_schema(self, run):
+        run.return_value.returncode = 0
+        run.return_value.stdout = json.dumps([{"name": "client", "status": "valid", "private_key": "secret"}])
+        with self.assertRaises(RuntimeError):
+            server._client_records()
 
 class ProposalTests(unittest.TestCase):
     def setUp(self):
