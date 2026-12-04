@@ -28,30 +28,38 @@ restart_services() {
   primary=""
   tcp=""
   primary_active=0
+  tcp_active=0
   if systemctl is-active --quiet openvpn-server@server.service; then
     primary="openvpn-server@server.service"
     primary_active=1
   elif systemctl is-active --quiet openvpn@server.service; then
     primary="openvpn@server.service"
     primary_active=1
-  elif systemctl cat openvpn-server@server.service >/dev/null 2>&1; then
-    primary="openvpn-server@server.service"
-  elif systemctl cat openvpn@server.service >/dev/null 2>&1; then
-    primary="openvpn@server.service"
   fi
-  [ -n "$primary" ] || { echo "No supported OpenVPN service unit found." >&2; return 1; }
   if [ -f "$OVPN_DIR/server-tcp.conf" ]; then
     if systemctl is-active --quiet openvpn-server@server-tcp.service; then
       tcp="openvpn-server@server-tcp.service"
+      tcp_active=1
     elif systemctl is-active --quiet openvpn@server-tcp.service; then
       tcp="openvpn@server-tcp.service"
-    elif [ "$primary_active" -eq 0 ] && [ "$primary" = "openvpn-server@server.service" ] && systemctl cat openvpn-server@server-tcp.service >/dev/null 2>&1; then
-      tcp="openvpn-server@server-tcp.service"
-    elif [ "$primary_active" -eq 0 ] && [ "$primary" = "openvpn@server.service" ] && systemctl cat openvpn@server-tcp.service >/dev/null 2>&1; then
-      tcp="openvpn@server-tcp.service"
+      tcp_active=1
     fi
   fi
-  systemctl restart "$primary"
+  if [ "$primary_active" -eq 0 ] && [ "$tcp_active" -eq 0 ]; then
+    if systemctl cat openvpn-server@server.service >/dev/null 2>&1; then
+      primary="openvpn-server@server.service"
+      if [ -f "$OVPN_DIR/server-tcp.conf" ] && systemctl cat openvpn-server@server-tcp.service >/dev/null 2>&1; then
+        tcp="openvpn-server@server-tcp.service"
+      fi
+    elif systemctl cat openvpn@server.service >/dev/null 2>&1; then
+      primary="openvpn@server.service"
+      if [ -f "$OVPN_DIR/server-tcp.conf" ] && systemctl cat openvpn@server-tcp.service >/dev/null 2>&1; then
+        tcp="openvpn@server-tcp.service"
+      fi
+    fi
+  fi
+  [ -n "$primary" ] || [ -n "$tcp" ] || { echo "No supported OpenVPN service unit found." >&2; return 1; }
+  [ -z "$primary" ] || systemctl restart "$primary"
   [ -z "$tcp" ] || systemctl restart "$tcp"
   printf 'Restarted: %s %s\n' "$primary" "$tcp"
 }
@@ -69,7 +77,14 @@ case "$ACTION" in
     ;;
   restart)
     [ -f "$OVPN_DIR/server.conf" ] || { echo "OpenVPN is not installed." >&2; exit 3; }
-    restart_services
+    [[ "$ARG" =~ ^(openvpn-server@server.service|openvpn@server.service|openvpn-server@server-tcp.service|openvpn@server-tcp.service)(,(openvpn-server@server.service|openvpn@server.service|openvpn-server@server-tcp.service|openvpn@server-tcp.service))*$ ]] || {
+      echo "Invalid approved service unit list." >&2; exit 2;
+    }
+    case ",$ARG," in *,openvpn-server@server.service,*) systemctl cat openvpn-server@server.service >/dev/null 2>&1 && systemctl restart openvpn-server@server.service ;; esac
+    case ",$ARG," in *,openvpn@server.service,*) systemctl cat openvpn@server.service >/dev/null 2>&1 && systemctl restart openvpn@server.service ;; esac
+    case ",$ARG," in *,openvpn-server@server-tcp.service,*) systemctl cat openvpn-server@server-tcp.service >/dev/null 2>&1 && systemctl restart openvpn-server@server-tcp.service ;; esac
+    case ",$ARG," in *,openvpn@server-tcp.service,*) systemctl cat openvpn@server-tcp.service >/dev/null 2>&1 && systemctl restart openvpn@server-tcp.service ;; esac
+    echo "Approved OpenVPN service unit(s) restarted."
     ;;
   set-routing)
     [ -f "$OVPN_DIR/server.conf" ] || { echo "OpenVPN is not installed." >&2; exit 3; }
