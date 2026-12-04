@@ -1819,6 +1819,8 @@ EOF
 	sysctl -e -q -p "$conf_opt" || return 1
 }
 update_rclocal() {
+	# firewalld persists its own rules; rc.local is only needed for the iptables unit.
+	[ -f /etc/systemd/system/openvpn-iptables.service ] || return 0
 	local state_dir="/etc/openvpn/server" backup="$state_dir/previous-rc-local" marker="$state_dir/previous-rc-local-state"
 	if [ ! -f "$marker" ]; then
 		if [ -e /etc/rc.local ] || [ -L /etc/rc.local ]; then
