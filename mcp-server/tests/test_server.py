@@ -73,10 +73,6 @@ class ProposalTests(unittest.TestCase):
         self.assertIn("1 to 65535", result)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class HttpSecurityTests(unittest.IsolatedAsyncioTestCase):
     async def _request(self, headers):
         from openvpn_manager_mcp.http_server import PublicEndpointSecurity
@@ -124,3 +120,7 @@ class HttpSecurityTests(unittest.IsolatedAsyncioTestCase):
         ])
         self.assertEqual(status, 200)
         self.assertEqual(calls, ["called"])
+
+
+if __name__ == "__main__":
+    unittest.main()
