@@ -461,7 +461,7 @@ mask_to_prefix() {
 			zero_seen=1
 		fi
 	done
-	(( prefix >= 16 && prefix <= 29 )) || return 1
+	(( prefix >= 0 && prefix <= 32 )) || return 1
 	printf '%s' "$prefix"
 }
 
@@ -470,13 +470,13 @@ load_installed_settings() {
 	local server_net server_mask prefix tcp_net tcp_mask
 	read -r server_net server_mask < <(awk '$1 == "server" {print $2, $3; exit}' "$OVPN_CONF")
 	if [ -n "$server_net" ] && [ -n "$server_mask" ]; then
-		prefix=$(mask_to_prefix "$server_mask") || prefix=24
+		prefix=$(mask_to_prefix "$server_mask") || { echo "Unsupported existing IPv4 subnet mask: $server_mask" >&2; return 1; }
 		vpn_cidr="$server_net/$prefix"; vpn_network="$server_net"; vpn_netmask="$server_mask"
 	fi
 	if [ -f /etc/openvpn/server/server-tcp.conf ]; then
 		read -r tcp_net tcp_mask < <(awk '$1 == "server" {print $2, $3; exit}' /etc/openvpn/server/server-tcp.conf)
 		if [ -n "$tcp_net" ] && [ -n "$tcp_mask" ]; then
-			prefix=$(mask_to_prefix "$tcp_mask") || prefix=24
+			prefix=$(mask_to_prefix "$tcp_mask") || { echo "Unsupported existing TCP subnet mask: $tcp_mask" >&2; return 1; }
 			tcp_cidr="$tcp_net/$prefix"; tcp_network="$tcp_net"; tcp_netmask="$tcp_mask"
 		fi
 	else
@@ -2445,7 +2445,7 @@ check_kernel
 check_os
 check_os_ver
 check_tun
-load_installed_settings
+load_installed_settings || exiterr "Could not read the installed OpenVPN network configuration."
 
 if [ "$add_client" = 1 ]; then
 	show_header
