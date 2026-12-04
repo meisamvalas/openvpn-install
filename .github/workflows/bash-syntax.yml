@@ -30,6 +30,10 @@ jobs:
             echo "The removed --auto option was unexpectedly accepted."
             exit 1
           fi
+          if bash -s < openvpn-install.sh >/dev/null 2>&1; then
+            echo "Piped installer execution was unexpectedly accepted."
+            exit 1
+          fi
           for option in --port --proto --listenaddr --serveraddr --clientname --dns1 --dns2 --yes; do
             if bash openvpn-install.sh "$option" >/dev/null 2>&1; then
               echo "Removed installation option $option was unexpectedly accepted."
@@ -120,6 +124,7 @@ jobs:
               "cidr_overlaps_local_network",
               "port_is_available",
               "ensure_dual_client_templates",
+              "tui_select",
           ]
           functions = []
           for name in names:
@@ -196,6 +201,11 @@ jobs:
           with tempfile.TemporaryDirectory() as test_dir:
               script = "\n".join(functions) + "\nTEST_SERVER_DIR=" + repr(test_dir) + "\n" + harness
               subprocess.run(["bash", "-e", "-c", script], check=True)
+          tui_match = re.search(r"(?ms)^tui_select\(\) \{.*?^\}", source)
+          if not tui_match:
+              raise SystemExit("Could not extract tui_select()")
+          menu_script = tui_match.group() + "\nMENU_SELECTION=-1\ntui_select \"Test menu\" \"Enter selects\" \"First\" \"Second\"\n[[ \"$MENU_SELECTION\" -eq 1 ]]\n"
+          subprocess.run(["bash", "-c", menu_script], input="2\n", text=True, capture_output=True, check=True)
           print("CIDR, port and dual-profile helper tests passed.")
           PY
       - name: Test per-client authentication and connection hooks
