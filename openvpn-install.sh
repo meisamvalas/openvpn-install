@@ -219,9 +219,9 @@ install_wget() {
 }
 
 install_iproute() {
-	if hash ip 2>/dev/null; then return 0; fi
+	if hash ip 2>/dev/null && hash ss 2>/dev/null; then return 0; fi
 	echo
-	echo "The iproute utility is required to detect addresses and configure networking."
+	echo "The iproute utilities (ip and ss) are required for address detection, subnet checks and port conflict checks."
 	read -rp "Install the required iproute package now? [y/N]: " response
 	case "$response" in [yY]|[yY][eE][sS]) ;; *) abort_and_exit ;; esac
 	case "$os" in
