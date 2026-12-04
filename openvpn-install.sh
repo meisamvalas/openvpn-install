@@ -1349,90 +1349,111 @@ change_openvpn_port() {
 set_client_connection_limit() {
 	check_clients || return 0
 	select_client_to "set the simultaneous connection limit for" || { echo "Cancelled. No changes were made."; return 0; }
-	local limit
-	read -rp "Maximum simultaneous connections for $client (positive integer, or b to cancel): " limit
+	local limit limit_file tmp backup had_old=0
+	read -rp "Maximum simultaneous connections for $client (1-1000, or b to cancel): " limit
 	[[ "$limit" =~ ^[bB]$ || -z "$limit" ]] && { echo "Cancelled. No changes were made."; return 0; }
-	until [[ "$limit" =~ ^[1-9][0-9]*$ && "$limit" -le 1000 ]]; do
+	until [[ "$limit" =~ ^[0-9]+$ && "$limit" -ge 1 && "$limit" -le 1000 ]]; do
 		echo "Enter an integer from 1 to 1000 or b to cancel."
 		read -rp "Maximum simultaneous connections for $client: " limit
 		[[ "$limit" =~ ^[bB]$ || -z "$limit" ]] && { echo "Cancelled. No changes were made."; return 0; }
 	done
 	ensure_client_control_scripts || return 1
-	printf '%s\n' "$limit" > "/etc/openvpn/server/client-limits/$client"
-	chown root:"$group_name" "/etc/openvpn/server/client-limits/$client"
-	chmod 640 "/etc/openvpn/server/client-limits/$client"
-	restart_openvpn_service
-	echo "Connection limit for $client set to $limit."
+	limit_file="/etc/openvpn/server/client-limits/$client"
+	backup=$(mktemp) || return 1
+	if [ -f "$limit_file" ]; then cp -p "$limit_file" "$backup" || { rm -f "$backup"; return 1; }; had_old=1; fi
+	tmp=$(mktemp "$limit_file.XXXXXX") || { rm -f "$backup"; return 1; }
+	printf '%s\n' "$limit" > "$tmp"
+	chown root:"$group_name" "$tmp"; chmod 640 "$tmp"
+	mv -f "$tmp" "$limit_file" || { rm -f "$tmp" "$backup"; return 1; }
+	if restart_openvpn_service; then
+		rm -f "$backup"
+		echo "Connection limit for $client set to $limit."
+	else
+		if [ "$had_old" = 1 ]; then cp -p "$backup" "$limit_file"; else rm -f "$limit_file"; fi
+		restart_openvpn_service || true
+		rm -f "$backup"
+		echo "Could not restart OpenVPN; the previous connection limit was restored."
+		return 1
+	fi
 }
-
 manage_client_authentication() {
 	check_clients || return 0
 	select_client_to "configure username/password for" || { echo "Cancelled. No changes were made."; return 0; }
-	local db="/etc/openvpn/server/client-auth.db" tmp username password confirm salt hash action
+	local db="/etc/openvpn/server/client-auth.db" tmp username password confirm salt hash action backup
+	ensure_client_control_scripts || return 1
+	backup=$(mktemp) || return 1
+	cp -p "$db" "$backup" || { rm -f "$backup"; return 1; }
 
 	if client_auth_enabled "$client"; then
 		echo "$client currently has username/password authentication enabled."
 		read -rp "Update credentials, disable authentication, keep current, or b to go back? [u/d/N/b]: " action
 		case "$action" in
-			b|B) echo "Cancelled. No changes were made."; return 0 ;;
+			b|B) rm -f "$backup"; echo "Cancelled. No changes were made."; return 0 ;;
 			u|U) ;;
 			d|D)
-				tmp=$(mktemp "$db.XXXXXX") || return 1
+				tmp=$(mktemp "$db.XXXXXX") || { rm -f "$backup"; return 1; }
 				awk -F '\t' -v cn="$client" '$1 != cn' "$db" > "$tmp"
 				chown root:"$group_name" "$tmp"; chmod 640 "$tmp"; mv -f "$tmp" "$db"
-				restart_openvpn_service
-				echo "Username/password authentication disabled for $client."
-				echo "Re-export the client profile to remove auth-user-pass."
-				return 0
+				if restart_openvpn_service; then
+					rm -f "$backup"
+					echo "Username/password authentication disabled for $client."
+					echo "Re-export the client profile to remove auth-user-pass."
+					return 0
+				fi
+				cp -p "$backup" "$db"; restart_openvpn_service || true; rm -f "$backup"
+				echo "Could not restart OpenVPN; previous credentials were restored."
+				return 1
 				;;
-			*) echo "No changes made."; return 0 ;;
+			*) rm -f "$backup"; echo "No changes made."; return 0 ;;
 		esac
 	else
 		echo "Set a unique username and password for $client."
 	fi
 
 	read -rp "Username (or b to cancel): " username
-	[[ "$username" =~ ^[bB]$ || -z "$username" ]] && { echo "Cancelled. No changes were made."; return 0; }
+	[[ "$username" =~ ^[bB]$ || -z "$username" ]] && { rm -f "$backup"; echo "Cancelled. No changes were made."; return 0; }
 	until [[ "$username" =~ ^[A-Za-z0-9_.-]{1,64}$ ]]; do
 		echo "Invalid username."
 		read -rp "Username (or b to cancel): " username
-		[[ "$username" =~ ^[bB]$ || -z "$username" ]] && { echo "Cancelled. No changes were made."; return 0; }
+		[[ "$username" =~ ^[bB]$ || -z "$username" ]] && { rm -f "$backup"; echo "Cancelled. No changes were made."; return 0; }
 	done
 	if awk -F '\t' -v user="$username" -v cn="$client" '$1 != cn && $2 == user { found=1 } END { exit !found }' "$db"; then
-		echo "That username is already assigned to another client."
-		return 1
+		rm -f "$backup"; echo "That username is already assigned to another client."; return 1
 	fi
 	read -rsp "Password (minimum 12 characters; b to cancel): " password; echo
-	[[ "$password" =~ ^[bB]$ ]] && { unset password; echo "Cancelled. No changes were made."; return 0; }
+	[[ "$password" =~ ^[bB]$ ]] && { unset password; rm -f "$backup"; echo "Cancelled. No changes were made."; return 0; }
 	until [ "${#password}" -ge 12 ]; do
 		echo "Use at least 12 characters."
 		read -rsp "Password (minimum 12 characters; b to cancel): " password; echo
-		[[ "$password" =~ ^[bB]$ ]] && { unset password; echo "Cancelled. No changes were made."; return 0; }
+		[[ "$password" =~ ^[bB]$ ]] && { unset password; rm -f "$backup"; echo "Cancelled. No changes were made."; return 0; }
 	done
 	read -rsp "Confirm password: " confirm; echo
-	[[ "$confirm" =~ ^[bB]$ ]] && { unset password confirm; echo "Cancelled. No changes were made."; return 0; }
+	[[ "$confirm" =~ ^[bB]$ ]] && { unset password confirm; rm -f "$backup"; echo "Cancelled. No changes were made."; return 0; }
 	until [ "$password" = "$confirm" ]; do
 		echo "Passwords do not match."
 		read -rsp "Password: " password; echo
 		read -rsp "Confirm password: " confirm; echo
-		[[ "$password" =~ ^[bB]$ || "$confirm" =~ ^[bB]$ ]] && { unset password confirm; echo "Cancelled. No changes were made."; return 0; }
+		[[ "$password" =~ ^[bB]$ || "$confirm" =~ ^[bB]$ ]] && { unset password confirm; rm -f "$backup"; echo "Cancelled. No changes were made."; return 0; }
 	done
 
-	ensure_client_control_scripts || { unset password confirm; return 1; }
-	salt=$(openssl rand -hex 8) || { unset password confirm; return 1; }
-	hash=$(printf '%s' "$password" | openssl passwd -6 -salt "$salt" -stdin) || { unset password confirm; return 1; }
+	salt=$(openssl rand -hex 8) || { unset password confirm; rm -f "$backup"; return 1; }
+	hash=$(printf '%s' "$password" | openssl passwd -6 -salt "$salt" -stdin) || { unset password confirm; rm -f "$backup"; return 1; }
 	unset password confirm
-	tmp=$(mktemp "$db.XXXXXX") || return 1
+	tmp=$(mktemp "$db.XXXXXX") || { rm -f "$backup"; return 1; }
 	awk -F '\t' -v cn="$client" '$1 != cn' "$db" > "$tmp"
 	printf '%s\t%s\t%s\n' "$client" "$username" "$hash" >> "$tmp"
-	chown root:"$group_name" "$tmp"
-	chmod 640 "$tmp"
-	mv -f "$tmp" "$db"
-	restart_openvpn_service
-	echo "Username/password authentication enabled or updated for $client."
-	echo "Re-export the client profile; it will include auth-user-pass."
+	chown root:"$group_name" "$tmp"; chmod 640 "$tmp"
+	mv -f "$tmp" "$db" || { rm -f "$tmp" "$backup"; return 1; }
+	if restart_openvpn_service; then
+		rm -f "$backup"
+		echo "Username/password authentication enabled or updated for $client."
+		echo "Re-export the client profile; it will include auth-user-pass."
+	else
+		cp -p "$backup" "$db"; restart_openvpn_service || true; rm -f "$backup"
+		echo "Could not restart OpenVPN; previous credentials were restored."
+		return 1
+	fi
 }
-
 restart_openvpn_service() {
 	find /etc/openvpn/server/client-limit-state -maxdepth 1 -type f -name '*.session' -delete 2>/dev/null || true
 	if [ "$os" != "openSUSE" ]; then
