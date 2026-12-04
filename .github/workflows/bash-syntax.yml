@@ -6,13 +6,19 @@ on:
       - feature/personal-openvpn-manager
   pull_request:
     branches:
-      - master
+      - feature/personal-openvpn-manager
+  workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
   syntax:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - name: Check installer syntax
         run: bash -n openvpn-install.sh
       - name: Check generated hook scripts
