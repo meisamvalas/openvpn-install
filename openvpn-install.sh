@@ -1058,6 +1058,225 @@ create_dns_config() {
 	esac
 }
 
+client_auth_enabled() {
+	[ -f /etc/openvpn/server/client-auth.db ] &&
+	awk -F '\t' -v cn="$1" '$1 == cn { found=1 } END { exit !found }' /etc/openvpn/server/client-auth.db
+}
+
+ensure_client_control_scripts() {
+	local base="/etc/openvpn/server"
+	mkdir -p "$base/client-limit-state" "$base/client-limits"
+	chown root:"$group_name" "$base/client-limit-state" "$base/client-limits"
+	chmod 770 "$base/client-limit-state" "$base/client-limits"
+
+	cat > "$base/client-auth-verify.sh" <<'AUTH_EOF'
+#!/bin/bash
+set -eu
+db="/etc/openvpn/server/client-auth.db"
+cn="${common_name:-}"
+[ -n "$cn" ] && [ -r "$db" ] && [ -r "$1" ] || exit 1
+username=$(sed -n '1p' "$1")
+password=$(sed -n '2p' "$1")
+expected_user=$(awk -F '\t' -v cn="$cn" '$1 == cn { print $2; exit }' "$db")
+expected_hash=$(awk -F '\t' -v cn="$cn" '$1 == cn { print $3; exit }' "$db")
+[ -n "$expected_user" ] && [ -n "$expected_hash" ] || exit 1
+[ "$username" = "$expected_user" ] || exit 1
+salt=$(printf '%s' "$expected_hash" | cut -d '$' -f 3)
+[ -n "$salt" ] || exit 1
+actual_hash=$(printf '%s' "$password" | openssl passwd -6 -salt "$salt") || exit 1
+[ "$actual_hash" = "$expected_hash" ]
+AUTH_EOF
+
+	cat > "$base/client-connect.sh" <<'CONNECT_EOF'
+#!/bin/bash
+set -eu
+base="/etc/openvpn/server"
+cn="${common_name:-}"
+case "$cn" in ''|*[!A-Za-z0-9_-]*) exit 1 ;; esac
+session=$(printf '%s' "${trusted_ip:-unknown}_${trusted_port:-0}" | tr -c 'A-Za-z0-9_.-' '_')
+state="$base/client-limit-state"
+limits="$base/client-limits"
+exec 9>"$state/lock"
+flock -x 9
+limit=1
+if [ -r "$limits/$cn" ]; then
+	limit=$(cat "$limits/$cn")
+fi
+[[ "$limit" =~ ^[1-9][0-9]*$ ]] || exit 1
+marker="$state/$cn.$session.session"
+count=$(find "$state" -maxdepth 1 -type f -name "$cn.*.session" | wc -l)
+if [ ! -e "$marker" ] && [ "$count" -ge "$limit" ]; then
+	exit 1
+fi
+: > "$marker"
+CONNECT_EOF
+
+	cat > "$base/client-disconnect.sh" <<'DISCONNECT_EOF'
+#!/bin/bash
+set -eu
+cn="${common_name:-}"
+case "$cn" in ''|*[!A-Za-z0-9_-]*) exit 0 ;; esac
+session=$(printf '%s' "${trusted_ip:-unknown}_${trusted_port:-0}" | tr -c 'A-Za-z0-9_.-' '_')
+state="/etc/openvpn/server/client-limit-state"
+exec 9>"$state/lock"
+flock -x 9
+rm -f "$state/$cn.$session.session"
+DISCONNECT_EOF
+
+	chown root:root "$base/client-auth-verify.sh" "$base/client-connect.sh" "$base/client-disconnect.sh"
+	chmod 755 "$base/client-auth-verify.sh" "$base/client-connect.sh" "$base/client-disconnect.sh"
+	if [ ! -e "$base/client-auth.db" ]; then
+		install -o root -g "$group_name" -m 640 /dev/null "$base/client-auth.db"
+	fi
+
+	grep -qxF 'duplicate-cn' "$OVPN_CONF" || echo 'duplicate-cn' >> "$OVPN_CONF"
+	grep -qxF 'script-security 2' "$OVPN_CONF" || echo 'script-security 2' >> "$OVPN_CONF"
+	grep -qxF 'auth-user-pass-optional' "$OVPN_CONF" || echo 'auth-user-pass-optional' >> "$OVPN_CONF"
+	grep -qxF 'auth-user-pass-verify /etc/openvpn/server/client-auth-verify.sh via-file' "$OVPN_CONF" \
+		|| echo 'auth-user-pass-verify /etc/openvpn/server/client-auth-verify.sh via-file' >> "$OVPN_CONF"
+	grep -qxF 'client-connect /etc/openvpn/server/client-connect.sh' "$OVPN_CONF" \
+		|| echo 'client-connect /etc/openvpn/server/client-connect.sh' >> "$OVPN_CONF"
+	grep -qxF 'client-disconnect /etc/openvpn/server/client-disconnect.sh' "$OVPN_CONF" \
+		|| echo 'client-disconnect /etc/openvpn/server/client-disconnect.sh' >> "$OVPN_CONF"
+	chown root:"$group_name" "$base/client-auth.db"
+	chmod 640 "$base/client-auth.db"
+}
+
+change_openvpn_port() {
+	local old_port old_protocol new_port remote_host conf_backup common_backup
+	old_port=$(awk '$1 == "port" {print $2; exit}' "$OVPN_CONF")
+	old_protocol=$(awk '$1 == "proto" {print $2; exit}' "$OVPN_CONF")
+	remote_host=$(awk '$1 == "remote" {print $2; exit}' /etc/openvpn/server/client-common.txt)
+	[ -n "$old_port" ] && [ -n "$old_protocol" ] && [ -n "$remote_host" ] || {
+		echo "Could not read the current port/protocol/client endpoint."
+		return 1
+	}
+	echo
+	echo "Current OpenVPN port: $old_port/$old_protocol"
+	read -rp "New port (1-65535): " new_port
+	until [[ "$new_port" =~ ^[0-9]+$ && "$new_port" -ge 1 && "$new_port" -le 65535 ]]; do
+		echo "Invalid port."
+		read -rp "New port (1-65535): " new_port
+	done
+	[ "$new_port" != "$old_port" ] || { echo "The port is unchanged."; return 0; }
+
+	conf_backup=$(mktemp) || return 1
+	common_backup=$(mktemp) || { rm -f "$conf_backup"; return 1; }
+	cp -p "$OVPN_CONF" "$conf_backup" || { rm -f "$conf_backup" "$common_backup"; return 1; }
+	cp -p /etc/openvpn/server/client-common.txt "$common_backup" || { rm -f "$conf_backup" "$common_backup"; return 1; }
+
+	if ! remove_firewall_rules; then
+		rm -f "$conf_backup" "$common_backup"
+		echo "Could not remove the old firewall rules; no port change was made."
+		return 1
+	fi
+	sed -i "s/^port[[:space:]].*/port $new_port/" "$OVPN_CONF"
+	sed -i "s/^remote[[:space:]].*/remote $remote_host $new_port/" /etc/openvpn/server/client-common.txt
+	port="$new_port"
+	protocol="$old_protocol"
+	if grep -q '^server-ipv6 ' "$OVPN_CONF"; then ip6="enabled"; else ip6=""; fi
+
+	if create_firewall_rules && update_selinux && restart_openvpn_service; then
+		rm -f "$conf_backup" "$common_backup"
+		echo "OpenVPN port changed to $new_port/$old_protocol."
+		echo "Re-export existing client profiles so they use the new port."
+		return 0
+	fi
+
+	echo "Port update failed; restoring the previous configuration."
+	remove_firewall_rules || true
+	cp -p "$conf_backup" "$OVPN_CONF"
+	cp -p "$common_backup" /etc/openvpn/server/client-common.txt
+	port="$old_port"
+	protocol="$old_protocol"
+	if grep -q '^server-ipv6 ' "$OVPN_CONF"; then ip6="enabled"; else ip6=""; fi
+	create_firewall_rules || true
+	update_selinux || true
+	restart_openvpn_service || true
+	rm -f "$conf_backup" "$common_backup"
+	return 1
+}
+
+set_client_connection_limit() {
+	check_clients
+	select_client_to "set the simultaneous connection limit for"
+	ensure_client_control_scripts
+	local limit
+	read -rp "Maximum simultaneous connections for $client (positive integer): " limit
+	until [[ "$limit" =~ ^[1-9][0-9]*$ ]]; do
+		echo "Enter a positive integer."
+		read -rp "Maximum simultaneous connections for $client: " limit
+	done
+	printf '%s\n' "$limit" > "/etc/openvpn/server/client-limits/$client"
+	chown root:"$group_name" "/etc/openvpn/server/client-limits/$client"
+	chmod 640 "/etc/openvpn/server/client-limits/$client"
+	restart_openvpn_service
+	echo "Connection limit for $client set to $limit."
+}
+
+manage_client_authentication() {
+	check_clients
+	select_client_to "configure username/password for"
+	ensure_client_control_scripts
+	local db="/etc/openvpn/server/client-auth.db" tmp username password confirm salt hash action
+
+	if client_auth_enabled "$client"; then
+		echo "$client currently has username/password authentication enabled."
+		read -rp "Update credentials, disable authentication, or keep current? [u/d/N]: " action
+		case "$action" in
+			u|U) ;;
+			d|D)
+				tmp=$(mktemp "$db.XXXXXX") || return 1
+				awk -F '\t' -v cn="$client" '$1 != cn' "$db" > "$tmp"
+				chown root:"$group_name" "$tmp"; chmod 640 "$tmp"; mv -f "$tmp" "$db"
+				restart_openvpn_service
+				echo "Username/password authentication disabled for $client."
+				echo "Re-export the client profile to remove auth-user-pass."
+				return 0
+				;;
+			*) echo "No changes made."; return 0 ;;
+		esac
+	else
+		echo "Set a unique username and password for $client."
+	fi
+
+	read -rp "Username (letters, numbers, dot, underscore, hyphen): " username
+	until [[ "$username" =~ ^[A-Za-z0-9_.-]{1,64}$ ]]; do
+		echo "Invalid username."
+		read -rp "Username: " username
+	done
+	if awk -F '\t' -v user="$username" -v cn="$client" '$1 != cn && $2 == user { found=1 } END { exit !found }' "$db"; then
+		echo "That username is already assigned to another client."
+		return 1
+	fi
+	read -rsp "Password: " password; echo
+	[ -n "$password" ] || { echo "Password cannot be empty."; return 1; }
+	read -rsp "Confirm password: " confirm; echo
+	[ "$password" = "$confirm" ] || { echo "Passwords do not match."; return 1; }
+
+	salt=$(openssl rand -hex 8) || return 1
+	hash=$(printf '%s' "$password" | openssl passwd -6 -salt "$salt") || return 1
+	unset password confirm
+	tmp=$(mktemp "$db.XXXXXX") || return 1
+	awk -F '\t' -v cn="$client" '$1 != cn' "$db" > "$tmp"
+	printf '%s\t%s\t%s\n' "$client" "$username" "$hash" >> "$tmp"
+	chown root:"$group_name" "$tmp"
+	chmod 640 "$tmp"
+	mv -f "$tmp" "$db"
+	restart_openvpn_service
+	echo "Username/password authentication enabled or updated for $client."
+	echo "Re-export the client profile; it will include auth-user-pass."
+}
+
+restart_openvpn_service() {
+	find /etc/openvpn/server/client-limit-state -maxdepth 1 -type f -name '*.session' -delete 2>/dev/null || true
+	if [ "$os" != "openSUSE" ]; then
+		systemctl restart openvpn-server@server.service
+	else
+		systemctl restart openvpn@server.service
+	fi
+}
+
 create_server_config() {
 	# Generate server.conf
 	echo "local $ip
@@ -1094,6 +1313,7 @@ crl-verify crl.pem" >> "$OVPN_CONF"
 	if [[ "$protocol" = "udp" ]]; then
 		echo "explicit-exit-notify" >> "$OVPN_CONF"
 	fi
+	ensure_client_control_scripts
 }
 
 get_export_dir() {
@@ -1113,6 +1333,7 @@ new_client() {
 	# Generates the custom client.ovpn
 	{
 	cat /etc/openvpn/server/client-common.txt
+	if client_auth_enabled "$client"; then echo "auth-user-pass"; fi
 	echo "<ca>"
 	cat /etc/openvpn/server/easy-rsa/pki/ca.crt
 	echo "</ca>"
@@ -1260,8 +1481,11 @@ select_menu_option() {
 	echo "   4) Revoke an existing client"
 	echo "   5) Remove OpenVPN"
 	echo "   6) Exit"
+	echo "   7) Change OpenVPN port"
+	echo "   8) Set per-client simultaneous connection limit"
+	echo "   9) Manage per-client username/password"
 	read -rp "Option: " option
-	until [[ "$option" =~ ^[1-6]$ ]]; do
+	until [[ "$option" =~ ^[1-9]$ ]]; do
 		echo "$option: invalid selection."
 		read -rp "Option: " option
 	done
@@ -1375,6 +1599,15 @@ revoke_client_ovpn() {
 	rm -f /etc/openvpn/server/crl.pem
 	rm -f /etc/openvpn/server/easy-rsa/pki/reqs/"$client".req
 	rm -f /etc/openvpn/server/easy-rsa/pki/private/"$client".key
+	if [ -f /etc/openvpn/server/client-auth.db ]; then
+		local tmp
+		tmp=$(mktemp /etc/openvpn/server/client-auth.db.XXXXXX) || exit 1
+		awk -F '\t' -v cn="$client" '$1 != cn' /etc/openvpn/server/client-auth.db > "$tmp"
+		chown root:"$group_name" "$tmp"; chmod 640 "$tmp"
+		mv -f "$tmp" /etc/openvpn/server/client-auth.db
+	fi
+	rm -f /etc/openvpn/server/client-limits/"$client"
+	rm -f /etc/openvpn/server/client-limit-state/"$client".*.session
 	cp /etc/openvpn/server/easy-rsa/pki/crl.pem /etc/openvpn/server/crl.pem
 	# CRL is read with each client connection, when OpenVPN is dropped to nobody
 	chown nobody:"$group_name" /etc/openvpn/server/crl.pem
@@ -1644,6 +1877,18 @@ else
 		;;
 		6)
 			exit 0
+		;;
+		7)
+			change_openvpn_port
+			exit $?
+		;;
+		8)
+			set_client_connection_limit
+			exit $?
+		;;
+		9)
+			manage_client_authentication
+			exit $?
 		;;
 	esac
 fi
