@@ -27,10 +27,13 @@ PY
 restart_services() {
   primary=""
   tcp=""
+  primary_active=0
   if systemctl is-active --quiet openvpn-server@server.service; then
     primary="openvpn-server@server.service"
+    primary_active=1
   elif systemctl is-active --quiet openvpn@server.service; then
     primary="openvpn@server.service"
+    primary_active=1
   elif systemctl cat openvpn-server@server.service >/dev/null 2>&1; then
     primary="openvpn-server@server.service"
   elif systemctl cat openvpn@server.service >/dev/null 2>&1; then
@@ -42,9 +45,9 @@ restart_services() {
       tcp="openvpn-server@server-tcp.service"
     elif systemctl is-active --quiet openvpn@server-tcp.service; then
       tcp="openvpn@server-tcp.service"
-    elif [ "$primary" = "openvpn-server@server.service" ] && systemctl cat openvpn-server@server-tcp.service >/dev/null 2>&1; then
+    elif [ "$primary_active" -eq 0 ] && [ "$primary" = "openvpn-server@server.service" ] && systemctl cat openvpn-server@server-tcp.service >/dev/null 2>&1; then
       tcp="openvpn-server@server-tcp.service"
-    elif [ "$primary" = "openvpn@server.service" ] && systemctl cat openvpn@server-tcp.service >/dev/null 2>&1; then
+    elif [ "$primary_active" -eq 0 ] && [ "$primary" = "openvpn@server.service" ] && systemctl cat openvpn@server-tcp.service >/dev/null 2>&1; then
       tcp="openvpn@server-tcp.service"
     fi
   fi
