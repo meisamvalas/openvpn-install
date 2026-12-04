@@ -124,6 +124,9 @@ jobs:
               "cidr_overlaps_local_network",
               "port_is_available",
               "ensure_dual_client_templates",
+              "firewalld_add_tracked",
+              "firewalld_remove_tracked",
+              "firewalld-added.rules",
               "tui_select",
           ]
           functions = []
@@ -181,6 +184,38 @@ jobs:
           SS_UDP='UNCONN 0 0 0.0.0.0:5353 0.0.0.0:*'
           SS_TCP='LISTEN 0 128 0.0.0.0:1194 0.0.0.0:*'
           ! port_is_available
+          FW_EXISTING_PORTS=("runtime:1194/udp")
+          FW_ADDED_PORTS=()
+          firewall-cmd() {
+            local scope=runtime arg value item
+            for arg in "$@"; do [ "$arg" != "--permanent" ] || scope=permanent; done
+            for arg in "$@"; do
+              case "$arg" in
+                --query-port=*)
+                  value="${arg#*=}"
+                  for item in "${FW_EXISTING_PORTS[@]}" "${FW_ADDED_PORTS[@]}"; do [ "$item" != "$scope:$value" ] || return 0; done
+                  return 1
+                  ;;
+                --add-port=*) FW_ADDED_PORTS+=("$scope:${arg#*=}"); return 0 ;;
+                --remove-port=*)
+                  value="$scope:${arg#*=}"
+                  local -a remaining=()
+                  for item in "${FW_ADDED_PORTS[@]}"; do [ "$item" = "$value" ] || remaining+=("$item"); done
+                  FW_ADDED_PORTS=("${remaining[@]}")
+                  return 0
+                  ;;
+              esac
+            done
+            return 1
+          }
+          fw_state="$TEST_SERVER_DIR/firewalld-added.rules"
+          : > "$fw_state"
+          firewalld_add_tracked "$fw_state" runtime port "1194/udp"
+          [[ ! -s "$fw_state" && "${#FW_ADDED_PORTS[@]}" -eq 0 ]]
+          firewalld_add_tracked "$fw_state" permanent port "1194/udp"
+          [[ "${FW_ADDED_PORTS[0]}" == "permanent:1194/udp" ]]
+          firewalld_remove_tracked "$fw_state"
+          [[ "${#FW_ADDED_PORTS[@]}" -eq 0 && "${FW_EXISTING_PORTS[0]}" == "runtime:1194/udp" ]]
           mkdir -p "$TEST_SERVER_DIR"
           touch "$TEST_SERVER_DIR/server-tcp.conf"
           printf '%s\n' 'client' 'proto udp' 'remote vpn.example.net 1194' > "$TEST_SERVER_DIR/client-common-udp.txt"
