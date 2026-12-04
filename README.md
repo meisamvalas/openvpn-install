@@ -68,8 +68,10 @@ bash -n openvpn-install.sh
 - Run the installer only on systems you administer.
 - Review firewall, routing, and authentication changes before production use.
 - Use unique, strong passwords when optional username/password authentication is enabled.
+- Treat generated client profiles as secrets; they contain private key material.
 - Keep the operating system and OpenVPN packages updated.
 - Back up the OpenVPN PKI and configuration securely before significant changes.
+- See [SECURITY.md](SECURITY.md) for vulnerability reporting guidance.
 
 ## Project history and attribution
 
