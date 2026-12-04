@@ -91,7 +91,7 @@ def main() -> None:
     if not cert or not key or not os.path.isfile(cert) or not os.path.isfile(key):
         raise SystemExit("A valid IP TLS certificate and private key are required.")
 
-    app = mcp.streamable_http_app(host="0.0.0.0")
+    app = mcp.streamable_http_app()
     secured_app = PublicEndpointSecurity(app, token, hosts, _csv_set("OPENVPN_MCP_ALLOWED_ORIGINS"))
     uvicorn.run(
         secured_app,
