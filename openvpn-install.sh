@@ -1119,7 +1119,7 @@ set -eu
 base="/etc/openvpn/server"
 cn="${common_name:-}"
 case "$cn" in ''|*[!A-Za-z0-9_-]*) exit 1 ;; esac
-session=$(printf '%s' "${trusted_ip:-unknown}_${trusted_port:-0}" | tr -c 'A-Za-z0-9_.-' '_')
+session=$(printf '%s' "${proto:-unknown}_${trusted_ip:-unknown}_${trusted_port:-0}" | tr -c 'A-Za-z0-9_.-' '_')
 state="$base/client-limit-state"
 limits="$base/client-limits"
 exec 9>"$state/lock"
@@ -1142,7 +1142,7 @@ CONNECT_EOF
 set -eu
 cn="${common_name:-}"
 case "$cn" in ''|*[!A-Za-z0-9_-]*) exit 0 ;; esac
-session=$(printf '%s' "${trusted_ip:-unknown}_${trusted_port:-0}" | tr -c 'A-Za-z0-9_.-' '_')
+session=$(printf '%s' "${proto:-unknown}_${trusted_ip:-unknown}_${trusted_port:-0}" | tr -c 'A-Za-z0-9_.-' '_')
 state="/etc/openvpn/server/client-limit-state"
 exec 9>"$state/lock"
 flock -x 9
