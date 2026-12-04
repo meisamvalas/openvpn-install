@@ -80,6 +80,8 @@ jobs:
               "port_is_available",
               "select_subnets",
               "is_private_vpn_network",
+              "carrier-grade NAT",
+              "previous-rc-local-state",
               "auth-failures",
               "auth-success",
               "auth-password-min-length",
@@ -112,6 +114,7 @@ jobs:
               "ipv4_to_int",
               "cidr_info",
               "is_private_vpn_network",
+              "check_pvt_ip",
               "mask_to_prefix",
               "cidr_overlaps_local_network",
               "port_is_available",
@@ -140,6 +143,10 @@ jobs:
           is_private_vpn_network 172.16.0.0/16
           is_private_vpn_network 192.168.4.0/24
           is_private_vpn_network 100.64.0.0/16
+          check_pvt_ip 100.64.0.1
+          check_pvt_ip 100.127.255.254
+          ! check_pvt_ip 100.63.255.254
+          ! check_pvt_ip 100.128.0.1
           ! is_private_vpn_network 8.8.8.0/24
           ! cidr_info 10.8.0.1/24
           [[ "$(mask_to_prefix 255.255.255.0)" == "24" ]]
