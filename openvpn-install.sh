@@ -301,15 +301,10 @@ check_args() {
 	fi
 	if [ -n "$server_proto" ]; then
 		case "$server_proto" in
-			[tT][cC][pP])
-				server_proto=tcp
-				;;
-			[uU][dD][pP])
-				server_proto=udp
-				;;
-			*)
-				exiterr "Invalid protocol. Must be TCP or UDP."
-				;;
+			[tT][cC][pP]) server_proto=tcp ;;
+			[uU][dD][pP]) server_proto=udp ;;
+			[bB][oO][tT][hH]) server_proto=both ;;
+			*) exiterr "Invalid protocol. Must be TCP, UDP or BOTH." ;;
 		esac
 	fi
 	if [ -n "$server_port" ]; then
@@ -612,11 +607,11 @@ show_config() {
 			printf '%s' "Server IP: "
 			[ -n "$public_ip" ] && printf '%s\n' "$public_ip" || printf '%s\n' "$ip"
 		fi
-		if [ "$server_proto" = "tcp" ]; then
-			proto_text=TCP
-		else
-			proto_text=UDP
-		fi
+		case "$server_proto" in
+			tcp) proto_text=TCP ;;
+			both) proto_text="UDP + TCP" ;;
+			*) proto_text=UDP ;;
+		esac
 		[ -n "$server_port" ] && port_text="$server_port" || port_text=1194
 		[ -n "$first_client_name" ] && client_text="$client" || client_text=client
 		if [ -n "$dns1" ] && [ -n "$dns2" ]; then
@@ -645,18 +640,16 @@ select_protocol() {
 		echo "Which protocol should OpenVPN use?"
 		echo "   1) UDP (recommended)"
 		echo "   2) TCP"
-		read -rp "Protocol [1]: " protocol
-		until [[ -z "$protocol" || "$protocol" =~ ^[12]$ ]]; do
-			echo "$protocol: invalid selection."
-			read -rp "Protocol [1]: " protocol
+		echo "   3) Both UDP and TCP"
+		read -rp "Protocol [1]: " protocol_choice
+		until [[ -z "$protocol_choice" || "$protocol_choice" =~ ^[123]$ ]]; do
+			echo "$protocol_choice: invalid selection."
+			read -rp "Protocol [1]: " protocol_choice
 		done
-		case "$protocol" in
-			1|"")
-			protocol=udp
-			;;
-			2)
-			protocol=tcp
-			;;
+		case "$protocol_choice" in
+			1|"") protocol=udp ;;
+			2) protocol=tcp ;;
+			3) protocol=both ;;
 		esac
 	else
 		[ -n "$server_proto" ] && protocol="$server_proto" || protocol=udp
@@ -883,18 +876,27 @@ remove_pkgs() {
 }
 
 create_firewall_rules() {
+	local tcp_subnet="10.9.0.0/24"
 	if systemctl is-active --quiet firewalld.service; then
-		# Using both permanent and not permanent rules to avoid a firewalld
-		# reload.
-		# We don't use --add-service=openvpn because that would only work with
-		# the default port and protocol.
-		firewall-cmd -q --add-port="$port"/"$protocol"
+		if [ "$protocol" = "both" ]; then
+			for proto in udp tcp; do
+				firewall-cmd -q --add-port="$port"/"$proto"
+				firewall-cmd -q --permanent --add-port="$port"/"$proto"
+			done
+		else
+			firewall-cmd -q --add-port="$port"/"$protocol"
+			firewall-cmd -q --permanent --add-port="$port"/"$protocol"
+		fi
 		firewall-cmd -q --zone=trusted --add-source=10.8.0.0/24
-		firewall-cmd -q --permanent --add-port="$port"/"$protocol"
 		firewall-cmd -q --permanent --zone=trusted --add-source=10.8.0.0/24
-		# Set NAT for the VPN subnet
 		firewall-cmd -q --direct --add-rule ipv4 nat POSTROUTING 0 -s 10.8.0.0/24 ! -d 10.8.0.0/24 -j MASQUERADE
 		firewall-cmd -q --permanent --direct --add-rule ipv4 nat POSTROUTING 0 -s 10.8.0.0/24 ! -d 10.8.0.0/24 -j MASQUERADE
+		if [ "$protocol" = "both" ]; then
+			firewall-cmd -q --zone=trusted --add-source="$tcp_subnet"
+			firewall-cmd -q --permanent --zone=trusted --add-source="$tcp_subnet"
+			firewall-cmd -q --direct --add-rule ipv4 nat POSTROUTING 0 -s "$tcp_subnet" ! -d "$tcp_subnet" -j MASQUERADE
+			firewall-cmd -q --permanent --direct --add-rule ipv4 nat POSTROUTING 0 -s "$tcp_subnet" ! -d "$tcp_subnet" -j MASQUERADE
+		fi
 		if [[ -n "$ip6" ]]; then
 			firewall-cmd -q --zone=trusted --add-source=fddd:1194:1194:1194::/64
 			firewall-cmd -q --permanent --zone=trusted --add-source=fddd:1194:1194:1194::/64
@@ -902,60 +904,79 @@ create_firewall_rules() {
 			firewall-cmd -q --permanent --direct --add-rule ipv6 nat POSTROUTING 0 -s fddd:1194:1194:1194::/64 ! -d fddd:1194:1194:1194::/64 -j MASQUERADE
 		fi
 	else
-		# Create a service to set up persistent iptables rules
+		local iptables_path ip6tables_path
 		iptables_path=$(command -v iptables)
 		ip6tables_path=$(command -v ip6tables)
-		# nf_tables is not available as standard in OVZ kernels. So use iptables-legacy
-		# if we are in OVZ, with a nf_tables backend and iptables-legacy is available.
 		if [[ $(systemd-detect-virt) == "openvz" ]] && readlink -f "$(command -v iptables)" | grep -q "nft" && hash iptables-legacy 2>/dev/null; then
 			iptables_path=$(command -v iptables-legacy)
 			ip6tables_path=$(command -v ip6tables-legacy)
 		fi
-		echo "[Unit]
+		cat > /etc/systemd/system/openvpn-iptables.service <<EOF
+[Unit]
 After=network-online.target
 Wants=network-online.target
 [Service]
 Type=oneshot
 ExecStart=$iptables_path -w 5 -t nat -A POSTROUTING -s 10.8.0.0/24 ! -d 10.8.0.0/24 -j MASQUERADE
-ExecStart=$iptables_path -w 5 -I INPUT -p $protocol --dport $port -j ACCEPT
+ExecStart=$iptables_path -w 5 -I INPUT -p $([ "$protocol" = "both" ] && echo udp || echo "$protocol") --dport $port -j ACCEPT
 ExecStart=$iptables_path -w 5 -I FORWARD -s 10.8.0.0/24 -j ACCEPT
 ExecStart=$iptables_path -w 5 -I FORWARD -m state --state RELATED,ESTABLISHED -j ACCEPT
 ExecStop=$iptables_path -w 5 -t nat -D POSTROUTING -s 10.8.0.0/24 ! -d 10.8.0.0/24 -j MASQUERADE
-ExecStop=$iptables_path -w 5 -D INPUT -p $protocol --dport $port -j ACCEPT
+ExecStop=$iptables_path -w 5 -D INPUT -p $([ "$protocol" = "both" ] && echo udp || echo "$protocol") --dport $port -j ACCEPT
 ExecStop=$iptables_path -w 5 -D FORWARD -s 10.8.0.0/24 -j ACCEPT
-ExecStop=$iptables_path -w 5 -D FORWARD -m state --state RELATED,ESTABLISHED -j ACCEPT" > /etc/systemd/system/openvpn-iptables.service
+ExecStop=$iptables_path -w 5 -D FORWARD -m state --state RELATED,ESTABLISHED -j ACCEPT
+EOF
+		if [ "$protocol" = "both" ]; then
+			cat >> /etc/systemd/system/openvpn-iptables.service <<EOF
+ExecStart=$iptables_path -w 5 -I INPUT -p tcp --dport $port -j ACCEPT
+ExecStart=$iptables_path -w 5 -t nat -A POSTROUTING -s 10.9.0.0/24 ! -d 10.9.0.0/24 -j MASQUERADE
+ExecStart=$iptables_path -w 5 -I FORWARD -s 10.9.0.0/24 -j ACCEPT
+ExecStop=$iptables_path -w 5 -D INPUT -p tcp --dport $port -j ACCEPT
+ExecStop=$iptables_path -w 5 -t nat -D POSTROUTING -s 10.9.0.0/24 ! -d 10.9.0.0/24 -j MASQUERADE
+ExecStop=$iptables_path -w 5 -D FORWARD -s 10.9.0.0/24 -j ACCEPT
+EOF
+		fi
 		if [[ -n "$ip6" ]]; then
-			echo "ExecStart=$ip6tables_path -w 5 -t nat -A POSTROUTING -s fddd:1194:1194:1194::/64 ! -d fddd:1194:1194:1194::/64 -j MASQUERADE
+			cat >> /etc/systemd/system/openvpn-iptables.service <<EOF
+ExecStart=$ip6tables_path -w 5 -t nat -A POSTROUTING -s fddd:1194:1194:1194::/64 ! -d fddd:1194:1194:1194::/64 -j MASQUERADE
 ExecStart=$ip6tables_path -w 5 -I FORWARD -s fddd:1194:1194:1194::/64 -j ACCEPT
 ExecStart=$ip6tables_path -w 5 -I FORWARD -m state --state RELATED,ESTABLISHED -j ACCEPT
 ExecStop=$ip6tables_path -w 5 -t nat -D POSTROUTING -s fddd:1194:1194:1194::/64 ! -d fddd:1194:1194:1194::/64 -j MASQUERADE
 ExecStop=$ip6tables_path -w 5 -D FORWARD -s fddd:1194:1194:1194::/64 -j ACCEPT
-ExecStop=$ip6tables_path -w 5 -D FORWARD -m state --state RELATED,ESTABLISHED -j ACCEPT" >> /etc/systemd/system/openvpn-iptables.service
+ExecStop=$ip6tables_path -w 5 -D FORWARD -m state --state RELATED,ESTABLISHED -j ACCEPT
+EOF
 		fi
 		echo "RemainAfterExit=yes
 [Install]
 WantedBy=multi-user.target" >> /etc/systemd/system/openvpn-iptables.service
-		(
-			set -x
-			systemctl enable --now openvpn-iptables.service >/dev/null 2>&1
-		)
+		systemctl enable --now openvpn-iptables.service >/dev/null 2>&1
 	fi
 }
 
 remove_firewall_rules() {
-	port=$(grep '^port ' "$OVPN_CONF" | cut -d " " -f 2)
-	protocol=$(grep '^proto ' "$OVPN_CONF" | cut -d " " -f 2)
+	local port protocol tcp_subnet="10.9.0.0/24"
+	port=$(awk '$1 == "port" {print $2; exit}' "$OVPN_CONF")
+	protocol=$(awk '$1 == "proto" {print $2; exit}' "$OVPN_CONF")
+	[ ! -f /etc/openvpn/server/server-tcp.conf ] || protocol=both
 	if systemctl is-active --quiet firewalld.service; then
-		ip=$(firewall-cmd --direct --get-rules ipv4 nat POSTROUTING | grep '\-s 10.8.0.0/24 '"'"'!'"'"' -d 10.8.0.0/24' | grep -oE '[^ ]+$')
-		# Using both permanent and not permanent rules to avoid a firewalld reload.
-		firewall-cmd -q --remove-port="$port"/"$protocol"
+		if [ "$protocol" = "both" ]; then
+			for proto in udp tcp; do
+				firewall-cmd -q --remove-port="$port"/"$proto"
+				firewall-cmd -q --permanent --remove-port="$port"/"$proto"
+			done
+			firewall-cmd -q --zone=trusted --remove-source="$tcp_subnet"
+			firewall-cmd -q --permanent --zone=trusted --remove-source="$tcp_subnet"
+			firewall-cmd -q --direct --remove-rule ipv4 nat POSTROUTING 0 -s "$tcp_subnet" ! -d "$tcp_subnet" -j MASQUERADE
+			firewall-cmd -q --permanent --direct --remove-rule ipv4 nat POSTROUTING 0 -s "$tcp_subnet" ! -d "$tcp_subnet" -j MASQUERADE
+		else
+			firewall-cmd -q --remove-port="$port"/"$protocol"
+			firewall-cmd -q --permanent --remove-port="$port"/"$protocol"
+		fi
 		firewall-cmd -q --zone=trusted --remove-source=10.8.0.0/24
-		firewall-cmd -q --permanent --remove-port="$port"/"$protocol"
 		firewall-cmd -q --permanent --zone=trusted --remove-source=10.8.0.0/24
 		firewall-cmd -q --direct --remove-rule ipv4 nat POSTROUTING 0 -s 10.8.0.0/24 ! -d 10.8.0.0/24 -j MASQUERADE
 		firewall-cmd -q --permanent --direct --remove-rule ipv4 nat POSTROUTING 0 -s 10.8.0.0/24 ! -d 10.8.0.0/24 -j MASQUERADE
 		if grep -qs "server-ipv6" "$OVPN_CONF"; then
-			ip6=$(firewall-cmd --direct --get-rules ipv6 nat POSTROUTING | grep '\-s fddd:1194:1194:1194::/64 '"'"'!'"'"' -d fddd:1194:1194:1194::/64' | grep -oE '[^ ]+$')
 			firewall-cmd -q --zone=trusted --remove-source=fddd:1194:1194:1194::/64
 			firewall-cmd -q --permanent --zone=trusted --remove-source=fddd:1194:1194:1194::/64
 			firewall-cmd -q --direct --remove-rule ipv6 nat POSTROUTING 0 -s fddd:1194:1194:1194::/64 ! -d fddd:1194:1194:1194::/64 -j MASQUERADE
@@ -966,7 +987,12 @@ remove_firewall_rules() {
 		rm -f /etc/systemd/system/openvpn-iptables.service
 	fi
 	if sestatus 2>/dev/null | grep "Current mode" | grep -q "enforcing" && [[ "$port" != 1194 ]]; then
-		semanage port -d -t openvpn_port_t -p "$protocol" "$port"
+		if [ "$protocol" = "both" ]; then
+			semanage port -d -t openvpn_port_t -p udp "$port" 2>/dev/null || true
+			semanage port -d -t openvpn_port_t -p tcp "$port" 2>/dev/null || true
+		else
+			semanage port -d -t openvpn_port_t -p "$protocol" "$port"
+		fi
 	fi
 }
 
@@ -1143,9 +1169,10 @@ DISCONNECT_EOF
 }
 
 change_openvpn_port() {
-	local old_port old_protocol new_port remote_host conf_backup common_backup
+	local old_port old_protocol new_port remote_host conf_backup common_backup tcp_backup
 	old_port=$(awk '$1 == "port" {print $2; exit}' "$OVPN_CONF")
 	old_protocol=$(awk '$1 == "proto" {print $2; exit}' "$OVPN_CONF")
+	[ ! -f /etc/openvpn/server/server-tcp.conf ] || old_protocol=both
 	remote_host=$(awk '$1 == "remote" {print $2; exit}' /etc/openvpn/server/client-common.txt)
 	[ -n "$old_port" ] && [ -n "$old_protocol" ] && [ -n "$remote_host" ] || {
 		echo "Could not read the current port/protocol/client endpoint."
@@ -1162,8 +1189,10 @@ change_openvpn_port() {
 
 	conf_backup=$(mktemp) || return 1
 	common_backup=$(mktemp) || { rm -f "$conf_backup"; return 1; }
-	cp -p "$OVPN_CONF" "$conf_backup" || { rm -f "$conf_backup" "$common_backup"; return 1; }
-	cp -p /etc/openvpn/server/client-common.txt "$common_backup" || { rm -f "$conf_backup" "$common_backup"; return 1; }
+	tcp_backup=$(mktemp) || { rm -f "$conf_backup" "$common_backup"; return 1; }
+	cp -p "$OVPN_CONF" "$conf_backup" || { rm -f "$conf_backup" "$common_backup" "$tcp_backup"; return 1; }
+	cp -p /etc/openvpn/server/client-common.txt "$common_backup" || { rm -f "$conf_backup" "$common_backup" "$tcp_backup"; return 1; }
+	if [ "$old_protocol" = "both" ]; then cp -p /etc/openvpn/server/server-tcp.conf "$tcp_backup" || { rm -f "$conf_backup" "$common_backup" "$tcp_backup"; return 1; }; fi
 
 	if ! remove_firewall_rules; then
 		rm -f "$conf_backup" "$common_backup"
@@ -1171,13 +1200,18 @@ change_openvpn_port() {
 		return 1
 	fi
 	sed -i "s/^port[[:space:]].*/port $new_port/" "$OVPN_CONF"
-	sed -i "s/^remote[[:space:]].*/remote $remote_host $new_port/" /etc/openvpn/server/client-common.txt
+	if [ "$old_protocol" = "both" ]; then
+		sed -i "s/^port[[:space:]].*/port $new_port/" /etc/openvpn/server/server-tcp.conf
+		sed -i -E "s/(remote[[:space:]]+$remote_host[[:space:]]+)[0-9]+/\\1$new_port/g" /etc/openvpn/server/client-common.txt
+	else
+		sed -i "s/^remote[[:space:]].*/remote $remote_host $new_port/" /etc/openvpn/server/client-common.txt
+	fi
 	port="$new_port"
 	protocol="$old_protocol"
 	if grep -q '^server-ipv6 ' "$OVPN_CONF"; then ip6="enabled"; else ip6=""; fi
 
 	if create_firewall_rules && update_selinux && restart_openvpn_service; then
-		rm -f "$conf_backup" "$common_backup"
+		rm -f "$conf_backup" "$common_backup" "$tcp_backup"
 		echo "OpenVPN port changed to $new_port/$old_protocol."
 		echo "Re-export existing client profiles so they use the new port."
 		return 0
@@ -1187,13 +1221,14 @@ change_openvpn_port() {
 	remove_firewall_rules || true
 	cp -p "$conf_backup" "$OVPN_CONF"
 	cp -p "$common_backup" /etc/openvpn/server/client-common.txt
+	[ "$old_protocol" != "both" ] || cp -p "$tcp_backup" /etc/openvpn/server/server-tcp.conf
 	port="$old_port"
 	protocol="$old_protocol"
 	if grep -q '^server-ipv6 ' "$OVPN_CONF"; then ip6="enabled"; else ip6=""; fi
 	create_firewall_rules || true
 	update_selinux || true
 	restart_openvpn_service || true
-	rm -f "$conf_backup" "$common_backup"
+	rm -f "$conf_backup" "$common_backup" "$tcp_backup"
 	return 1
 }
 
@@ -1271,17 +1306,22 @@ manage_client_authentication() {
 restart_openvpn_service() {
 	find /etc/openvpn/server/client-limit-state -maxdepth 1 -type f -name '*.session' -delete 2>/dev/null || true
 	if [ "$os" != "openSUSE" ]; then
-		systemctl restart openvpn-server@server.service
+		systemctl restart openvpn-server@server.service || return 1
+		[ ! -f /etc/openvpn/server/server-tcp.conf ] || systemctl restart openvpn-server@server-tcp.service || return 1
 	else
-		systemctl restart openvpn@server.service
+		systemctl restart openvpn@server.service || return 1
+		[ ! -f /etc/openvpn/server/server-tcp.conf ] || systemctl restart openvpn@server-tcp.service || return 1
 	fi
 }
 
 create_server_config() {
+	# In dual mode the primary instance uses UDP and a second instance serves TCP.
+	local primary_protocol="$protocol"
+	[ "$primary_protocol" = "both" ] && primary_protocol=udp
 	# Generate server.conf
 	echo "local $ip
 port $port
-proto $protocol
+proto $primary_protocol
 dev tun
 ca ca.crt
 cert server.crt
@@ -1310,10 +1350,23 @@ persist-key
 persist-tun
 verb 3
 crl-verify crl.pem" >> "$OVPN_CONF"
-	if [[ "$protocol" = "udp" ]]; then
+	if [[ "$primary_protocol" = "udp" ]]; then
 		echo "explicit-exit-notify" >> "$OVPN_CONF"
 	fi
 	ensure_client_control_scripts
+	if [ "$protocol" = "both" ]; then
+		cp "$OVPN_CONF" /etc/openvpn/server/server-tcp.conf
+		sed -i \
+			-e 's/^proto udp$/proto tcp-server/' \
+			-e 's/^dev tun$/dev tun1/' \
+			-e 's/^server 10\.8\.0\.0 255\.255\.255\.0$/server 10.9.0.0 255.255.255.0/' \
+			-e 's/^ifconfig-pool-persist ipp\.txt$/ifconfig-pool-persist ipp-tcp.txt/' \
+			-e '/^explicit-exit-notify$/d' \
+			-e '/^push "ifconfig-ipv6 /d' \
+			-e '/^server-ipv6 /d' \
+			/etc/openvpn/server/server-tcp.conf
+		[ -z "$ip6" ] || echo 'push "block-ipv6"' >> /etc/openvpn/server/server-tcp.conf
+	fi
 }
 
 get_export_dir() {
@@ -1424,15 +1477,40 @@ update_selinux() {
 				) || exiterr5
 			fi
 		fi
-		semanage port -a -t openvpn_port_t -p "$protocol" "$port"
+		if [ "$protocol" = "both" ]; then
+			semanage port -a -t openvpn_port_t -p udp "$port" 2>/dev/null || semanage port -m -t openvpn_port_t -p udp "$port"
+			semanage port -a -t openvpn_port_t -p tcp "$port" 2>/dev/null || semanage port -m -t openvpn_port_t -p tcp "$port"
+		else
+			semanage port -a -t openvpn_port_t -p "$protocol" "$port"
+		fi
 	fi
 }
 
 create_client_common() {
 	# If the server is behind NAT, use the correct IP address
 	[[ -n "$public_ip" ]] && ip="$public_ip"
-	# client-common.txt is created so we have a template to add further users later
-	echo "client
+	if [ "$protocol" = "both" ]; then
+		cat > /etc/openvpn/server/client-common.txt <<EOF
+client
+dev tun
+<connection>
+remote $ip $port udp
+</connection>
+<connection>
+remote $ip $port tcp
+</connection>
+resolv-retry infinite
+nobind
+persist-key
+persist-tun
+remote-cert-tls server
+auth SHA256
+cipher AES-128-GCM
+ignore-unknown-option block-outside-dns block-ipv6
+verb 3
+EOF
+	else
+		echo "client
 dev tun
 proto $protocol
 remote $ip $port
@@ -1445,20 +1523,19 @@ auth SHA256
 cipher AES-128-GCM
 ignore-unknown-option block-outside-dns block-ipv6
 verb 3" > /etc/openvpn/server/client-common.txt
+	fi
 }
 
 start_openvpn_service() {
-	if [ "$os" != "openSUSE" ]; then
-		(
-			set -x
-			systemctl enable --now openvpn-server@server.service >/dev/null 2>&1
-		)
-	else
+	if [ "$os" = "openSUSE" ]; then
 		ln -s /etc/openvpn/server/* /etc/openvpn >/dev/null 2>&1
-		(
-			set -x
-			systemctl enable --now openvpn@server.service >/dev/null 2>&1
-		)
+	fi
+	if [ "$os" != "openSUSE" ]; then
+		systemctl enable --now openvpn-server@server.service || return 1
+		[ ! -f /etc/openvpn/server/server-tcp.conf ] || systemctl enable --now openvpn-server@server-tcp.service || return 1
+	else
+		systemctl enable --now openvpn@server.service || return 1
+		[ ! -f /etc/openvpn/server/server-tcp.conf ] || systemctl enable --now openvpn@server-tcp.service || return 1
 	fi
 }
 
@@ -1644,8 +1721,10 @@ print_remove_ovpn() {
 
 disable_ovpn_service() {
 	if [ "$os" != "openSUSE" ]; then
+		[ ! -f /etc/openvpn/server/server-tcp.conf ] || systemctl disable --now openvpn-server@server-tcp.service
 		systemctl disable --now openvpn-server@server.service
 	else
+		[ ! -f /etc/openvpn/server/server-tcp.conf ] || systemctl disable --now openvpn@server-tcp.service
 		systemctl disable --now openvpn@server.service
 	fi
 	rm -f /etc/systemd/system/openvpn-server@server.service.d/disable-limitnproc.conf
