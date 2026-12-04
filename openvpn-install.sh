@@ -2025,8 +2025,7 @@ install_mcp_manager() {
 	fi
 	read -rp "Install or update the optional OpenVPN MCP service now? [y/N]: " mcp_answer
 	case "$mcp_answer" in [yY]|[yY][eE][sS]) ;; *) echo "MCP installation skipped."; return 0 ;; esac
-	local mcp_domain mcp_installer
-	read -rp "MCP HTTPS hostname (DNS A record must point to this VPS): " mcp_domain
+	local mcp_installer
 	mcp_installer=$(mktemp /tmp/openvpn-mcp-install.XXXXXX) || return 1
 	if command -v curl >/dev/null 2>&1; then
 		curl -fsSL "https://raw.githubusercontent.com/meisamvalas/openvpn-install/feature/personal-openvpn-manager/mcp-server/install.sh" -o "$mcp_installer" || {
@@ -2037,7 +2036,7 @@ install_mcp_manager() {
 			rm -f "$mcp_installer"; echo "Could not download MCP installer."; return 1;
 		}
 	fi
-	bash "$mcp_installer" "$mcp_domain"
+	bash "$mcp_installer"
 	local mcp_status=$?
 	rm -f "$mcp_installer"
 	return "$mcp_status"
