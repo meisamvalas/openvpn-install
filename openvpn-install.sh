@@ -24,7 +24,8 @@ check_ip() {
 }
 
 check_pvt_ip() {
-	IPP_REGEX='^(10|127|172\.(1[6-9]|2[0-9]|3[0-1])|192\.168|169\.254)\.'
+	# Include RFC 6598 shared address space, which is commonly used behind carrier-grade NAT.
+	IPP_REGEX='^(10|127|172\.(1[6-9]|2[0-9]|3[0-1])|192\.168|169\.254|100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7]))\.'
 	printf '%s' "$1" | tr -d '\n' | grep -Eq "$IPP_REGEX"
 }
 
