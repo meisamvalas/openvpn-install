@@ -1793,9 +1793,9 @@ update_sysctl() {
 		if [ ! -f "$marker" ]; then
 			if [ -e "$target" ] || [ -L "$target" ]; then
 				cp -p "$target" "$backup" || return 1
-				printf 'present\\n' > "$marker"
+				printf 'present\n' > "$marker"
 			else
-				printf 'absent\\n' > "$marker"
+				printf 'absent\n' > "$marker"
 			fi
 		fi
 	done
