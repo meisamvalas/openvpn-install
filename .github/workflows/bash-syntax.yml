@@ -283,7 +283,8 @@ jobs:
               assert auth("client1", "198.51.100.11", 53001, "user1", password).returncode == 0
               assert connect("client1", "198.51.100.11", 53001).returncode == 0
 
-              # Certificate-only clients skip auth-user-pass-verify in normal operation.
+              # Optional auth receives empty credentials for certificate-only clients; allow them.
+              assert auth("certonly", "198.51.100.12", 53002, "", "").returncode == 0
               assert connect("certonly", "198.51.100.12", 53002).returncode == 0
               assert auth("certonly", "198.51.100.12", 53002, "unexpected", "unexpected").returncode != 0
 
