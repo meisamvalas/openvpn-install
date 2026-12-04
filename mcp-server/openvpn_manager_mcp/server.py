@@ -26,7 +26,7 @@ ACTION_WRAPPER = "/usr/local/sbin/openvpn-mcp-action"
 PLAN_TTL_SECONDS = 300
 MAX_RESPONSE_CHARS = 24000
 PLANS: dict[str, dict[str, Any]] = {}
-mcp = FastMCP("OpenVPN Personal Manager")
+mcp = FastMCP("OpenVPN Personal Manager", stateless_http=True)
 
 
 def _clip(value: str, limit: int = MAX_RESPONSE_CHARS) -> str:
