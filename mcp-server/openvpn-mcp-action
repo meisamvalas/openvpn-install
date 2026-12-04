@@ -46,6 +46,32 @@ restart_services() {
 }
 
 case "$ACTION" in
+  list-clients)
+    # Return only certificate CN, status and expiry; never expose raw PKI rows.
+    index="$OVPN_DIR/easy-rsa/pki/index.txt"
+    [ -r "$index" ] || { echo "OpenVPN PKI index is unavailable." >&2; exit 3; }
+    python3 - "$index" <<'PY'
+import json
+import re
+import sys
+
+records = []
+with open(sys.argv[1], encoding="utf-8", errors="replace") as source:
+    for line in source:
+        fields = line.rstrip("\\n").split("\\t")
+        if len(fields) < 6 or fields[0] not in ("V", "R", "E"):
+            continue
+        match = re.search(r"/CN=([^/]+)", fields[5])
+        if not match:
+            continue
+        records.append({
+            "name": match.group(1),
+            "status": {"V": "valid", "R": "revoked", "E": "expired"}[fields[0]],
+            "expires": fields[1],
+        })
+print(json.dumps(records))
+PY
+    ;;
   add-client)
     valid_name "$ARG" || { echo "Invalid client name." >&2; exit 2; }
     [ -x "$INSTALLER" ] || { echo "OpenVPN installer helper is missing." >&2; exit 3; }
