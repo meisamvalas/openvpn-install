@@ -102,6 +102,7 @@ jobs:
               "LimitNPROC=infinity",
               "auth-nocache",
               "tls-version-min 1.2",
+              "tmp-dir /dev/shm",
               "tls-crypt tc.key",
               "crl-verify crl.pem",
               "AES-256-GCM",
