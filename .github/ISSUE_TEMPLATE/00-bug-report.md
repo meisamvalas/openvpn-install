@@ -1,6 +1,6 @@
 ---
 name: Bug report
-about: Tell us about a problem you are experiencing
+about: Report a reproducible problem with OpenVPN Personal Manager
 title: ''
 labels: ''
 assignees: ''
@@ -10,66 +10,51 @@ assignees: ''
 **Checklist**
 
 - [ ] I read the [README](https://github.com/meisamvalas/openvpn-install/blob/feature/personal-openvpn-manager/README.md)
-- [ ] I followed instructions to [configure VPN clients](https://github.com/meisamvalas/openvpn-install/blob/feature/personal-openvpn-manager/docs/clients.md)
+- [ ] I followed the [client configuration guide](https://github.com/meisamvalas/openvpn-install/blob/feature/personal-openvpn-manager/docs/clients.md)
 - [ ] I searched existing [Issues](https://github.com/meisamvalas/openvpn-install/issues)
-- [ ] This bug is about the VPN setup script, and not OpenVPN itself
+- [ ] This report concerns this installer/manager rather than OpenVPN itself
 
-<!---
-Before posting logs or configuration, remove private keys, client certificates, VPN client profiles, passwords, server addresses you do not want public, and other secrets.
---->
+Before posting logs or configuration, remove private keys, client certificates, `.ovpn` profiles, passwords, hashes, public addresses you do not want disclosed and other secrets.
 
-**Describe the issue**
-A clear and concise description of what the bug is.
+## Problem description
 
-**To Reproduce**
-Steps to reproduce the behavior:
+## Steps to reproduce
 
-1. ...
-2. ...
+1.
+2.
 
-**Expected behavior**
-A clear and concise description of what you expected to happen.
+## Expected behavior
 
-**Logs**
-Add relevant error logs to help explain the problem, if applicable.
+## Logs
 
-Useful commands include:
+Include relevant redacted logs. Useful commands:
 
 ```bash
 sudo systemctl status openvpn-server@server
 sudo journalctl -u openvpn-server@server -n 50
-```
-
-On some systems, the service name is `openvpn@server`:
-
-```bash
-sudo systemctl status openvpn@server
-sudo journalctl -u openvpn@server -n 50
-```
-
-If the issue may be related to firewall rules, also include:
-
-```bash
 sudo systemctl status openvpn-iptables
 sudo journalctl -u openvpn-iptables -n 50
 ```
 
-**Server (please complete the following information)**
-- OS and version: [e.g. Debian 13]
-- Architecture: [e.g. x86_64, arm64]
-- Hosting provider (if applicable): [e.g. GCP, AWS]
-- External firewall/NAT: [e.g. UDP 1194 open, custom TCP/UDP port open, not applicable]
-- Script command used: [e.g. `sudo bash openvpn.sh --auto`, `sudo bash openvpn.sh --addclient client2`]
-- Custom install options (if used): [e.g. `--listenaddr`, `--serveraddr`, `--proto`, `--port`, `--clientname`, `--dns1`, `--dns2`]
+On some distributions the service is named `openvpn@server`.
 
-**Client (please complete the following information, if applicable)**
-- Device: [e.g. iPhone 15]
-- OS and version: [e.g. iOS 18]
-- OpenVPN client app and version: [e.g. OpenVPN Connect 3.x, Tunnelblick 6.x]
-- Setup method: [imported `.ovpn` file, manual configuration]
+## Server information
 
-**Configuration**
-If relevant, include redacted snippets from `/etc/openvpn/server/server.conf`. Do not include full `.ovpn` files, private keys, client certificates or passwords.
+- OS and version:
+- Architecture:
+- Hosting provider:
+- External firewall/NAT:
+- Installer revision/commit:
+- Installation choices (protocol, port, DNS):
 
-**Additional context**
-Add any other context about the problem here.
+## Client information
+
+- Device and OS:
+- OpenVPN client application/version:
+- Connection protocol:
+
+## Configuration
+
+If relevant, include redacted snippets from `/etc/openvpn/server/server.conf`. Never attach full `.ovpn` profiles, private keys, client certificates or passwords.
+
+## Additional context
