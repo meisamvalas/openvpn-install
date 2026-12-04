@@ -7,6 +7,7 @@ No arbitrary shell command or caller-provided executable is accepted.
 from __future__ import annotations
 
 import hmac
+import ipaddress
 import json
 import os
 import re
@@ -102,7 +103,7 @@ def _safe_config() -> dict[str, Any]:
     if not config.is_file():
         raise RuntimeError("OpenVPN server configuration was not found.")
     allowed = {"port", "proto", "dev", "topology", "server", "server-ipv6",
-               "max-clients", "keepalive", "cipher", "data-ciphers", "auth",
+               "max-clients", "keepalive", "cipher", "data-ciphers", "auth", "push",
                "verb", "duplicate-cn", "explicit-exit-notify"}
     values: dict[str, Any] = {}
     for raw in config.read_text(encoding="utf-8", errors="replace").splitlines():
@@ -182,28 +183,63 @@ def openvpn_list_clients(include_revoked: bool = False) -> str:
 
 
 @mcp.tool()
-def openvpn_propose_action(action: str, client_name: str = "") -> str:
-    """Prepare an OpenVPN action without changing anything. Supported actions: add_client, revoke_client, restart_service."""
+def openvpn_propose_action(
+    action: str,
+    client_name: str = "",
+    value: str = "",
+    secondary_value: str = "",
+) -> str:
+    """Prepare a supported OpenVPN change without applying it.
+
+    Actions: add_client, revoke_client, restart_service, set_routing,
+    set_dns, set_client_limit. Every change requires a separate approval call.
+    """
     try:
-        allowed = {"add_client", "revoke_client", "restart_service"}
+        allowed = {"add_client", "revoke_client", "restart_service",
+                   "set_routing", "set_dns", "set_client_limit"}
         if action not in allowed:
             raise ValueError(f"Unsupported action. Allowed: {', '.join(sorted(allowed))}.")
         args: dict[str, str] = {}
         records = _client_records()
         names = {record["name"]: record["status"] for record in records}
-        if action in ("add_client", "revoke_client"):
+        if action in ("add_client", "revoke_client", "set_client_limit"):
             name = _valid_client_name(client_name)
             if action == "add_client" and name in names:
                 raise ValueError("That client name already exists in the certificate database and cannot be reused.")
-            if action == "revoke_client" and names.get(name) != "valid":
-                raise ValueError("Only an existing valid client certificate can be revoked.")
+            if action in ("revoke_client", "set_client_limit") and names.get(name) != "valid":
+                raise ValueError("The selected operation requires an existing valid client certificate.")
             args["client_name"] = name
         if action == "restart_service":
-            units = _service_units()
-            args["units"] = ",".join(units)
+            args["units"] = ",".join(_service_units())
+        elif action == "set_routing":
+            if value not in ("full", "split"):
+                raise ValueError("Routing mode must be 'full' or 'split'.")
+            args["value"] = value
+        elif action == "set_dns":
+            try:
+                first = str(ipaddress.IPv4Address(value.strip()))
+                second = str(ipaddress.IPv4Address(secondary_value.strip())) if secondary_value.strip() else ""
+            except ipaddress.AddressValueError as exc:
+                raise ValueError("DNS values must be valid IPv4 addresses.") from exc
+            if second and second == first:
+                raise ValueError("Primary and secondary DNS addresses must be different.")
+            args["value"] = first
+            args["secondary_value"] = second
+        elif action == "set_client_limit":
+            if not re.fullmatch(r"[0-9]{1,4}", value) or not 1 <= int(value) <= 1000:
+                raise ValueError("Client connection limit must be an integer from 1 to 1000.")
+            args["value"] = str(int(value))
         plan_id = uuid.uuid4().hex[:12]
         PLANS[plan_id] = {"action": action, "args": args,
                           "expires": time.monotonic() + PLAN_TTL_SECONDS}
+        impacts = {
+            "add_client": "Creates a client certificate and writes its .ovpn profile to the server export directory. The profile is not returned to the model.",
+            "revoke_client": "Revokes the selected certificate, updates the CRL and removes its server-side profile.",
+            "restart_service": "Restarts the detected OpenVPN service unit(s); active VPN sessions may be interrupted.",
+            "set_routing": f"Changes client routing to {value} tunnel on all configured OpenVPN instances, then restarts the affected service(s).",
+            "set_dns": f"Changes pushed client DNS to {args.get('value')} {args.get('secondary_value', '')}; existing client sessions may need reconnecting.",
+            "set_client_limit": f"Sets {client_name}'s simultaneous connection limit to {args.get('value')} and restarts OpenVPN."
+        }
         return json.dumps({
             "status": "prepared_not_applied",
             "plan_id": plan_id,
@@ -211,11 +247,7 @@ def openvpn_propose_action(action: str, client_name: str = "") -> str:
             "action": action,
             "arguments": args,
             "expires_in_seconds": PLAN_TTL_SECONDS,
-            "impact": {
-                "add_client": "Creates a client certificate and writes its .ovpn profile to the server export directory. The profile is not returned to the model.",
-                "revoke_client": "Revokes the selected certificate, updates the CRL and removes the server-side profile.",
-                "restart_service": "Restarts the detected OpenVPN service unit(s); active VPN sessions may be interrupted."
-            }[action],
+            "impact": impacts[action],
             "warning": "No change has been made. Review the action and require an explicit human confirmation in the MCP client before approving."
         }, ensure_ascii=False, indent=2)
     except Exception as exc:
@@ -237,17 +269,21 @@ def openvpn_approve_action(plan_id: str, approval_phrase: str) -> str:
         return "Approval rejected: VPS writes are disabled. Set OPENVPN_MCP_ENABLE_VPS_WRITES=true in the service environment after reviewing the security guidance."
     action = plan["action"]
     args = plan["args"]
-    if action in ("add_client", "revoke_client"):
+    if action in ("add_client", "revoke_client", "set_client_limit"):
         name = _valid_client_name(args["client_name"])
         current = {record["name"]: record["status"] for record in _client_records()}
         if action == "add_client" and name in current:
             PLANS.pop(plan_id, None)
             return "Approval rejected: client name now exists; prepare a new action."
-        if action == "revoke_client" and current.get(name) != "valid":
+        if action in ("revoke_client", "set_client_limit") and current.get(name) != "valid":
             PLANS.pop(plan_id, None)
             return "Approval rejected: client is no longer valid; prepare a new action."
-        argv = ["sudo", "-n", ACTION_WRAPPER,
-                "add-client" if action == "add_client" else "revoke-client", name]
+        if action == "add_client":
+            argv = ["sudo", "-n", ACTION_WRAPPER, "add-client", name]
+        elif action == "revoke_client":
+            argv = ["sudo", "-n", ACTION_WRAPPER, "revoke-client", name]
+        else:
+            argv = ["sudo", "-n", ACTION_WRAPPER, "set-client-limit", name, args["value"]]
     elif action == "restart_service":
         units = _service_units()
         approved_units = set(args.get("units", "").split(","))
@@ -255,6 +291,18 @@ def openvpn_approve_action(plan_id: str, approval_phrase: str) -> str:
             PLANS.pop(plan_id, None)
             return "Approval rejected: OpenVPN service units changed since proposal."
         argv = ["sudo", "-n", ACTION_WRAPPER, "restart", ",".join(units)]
+    elif action == "set_routing":
+        if args.get("value") not in ("full", "split"):
+            return "Approval rejected: invalid routing mode in plan."
+        argv = ["sudo", "-n", ACTION_WRAPPER, "set-routing", args["value"]]
+    elif action == "set_dns":
+        try:
+            ipaddress.IPv4Address(args["value"])
+            if args.get("secondary_value"):
+                ipaddress.IPv4Address(args["secondary_value"])
+        except ipaddress.AddressValueError:
+            return "Approval rejected: invalid DNS address in plan."
+        argv = ["sudo", "-n", ACTION_WRAPPER, "set-dns", args["value"], args.get("secondary_value", "")]
     else:
         return "Approval rejected: unsupported action."
     PLANS.pop(plan_id, None)
