@@ -146,8 +146,8 @@ cat > /usr/local/sbin/openvpn-mcp-cert-deploy <<HOOK
 #!/usr/bin/env bash
 set -euo pipefail
 LINEAGE="\${RENEWED_LINEAGE:-$CERT_DIR}"
-install -o root -g $SERVICE_USER -m 0640 "$LINEAGE/privkey.pem" "$TLS_DIR/privkey.pem.new"
-install -o root -g $SERVICE_USER -m 0644 "$LINEAGE/fullchain.pem" "$TLS_DIR/fullchain.pem.new"
+install -o root -g $SERVICE_USER -m 0640 "\$LINEAGE/privkey.pem" "$TLS_DIR/privkey.pem.new"
+install -o root -g $SERVICE_USER -m 0644 "\$LINEAGE/fullchain.pem" "$TLS_DIR/fullchain.pem.new"
 mv -f "$TLS_DIR/privkey.pem.new" "$TLS_DIR/privkey.pem"
 mv -f "$TLS_DIR/fullchain.pem.new" "$TLS_DIR/fullchain.pem"
 systemctl try-restart openvpn-manager-mcp.service
