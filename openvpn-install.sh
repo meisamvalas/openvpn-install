@@ -451,7 +451,7 @@ mask_to_prefix() {
 	for ((bit=31; bit>=0; bit--)); do
 		if (( (value >> bit) & 1 )); then
 			(( zero_seen == 0 )) || return 1
-			((prefix++))
+			prefix=$((prefix + 1))
 		else
 			zero_seen=1
 		fi
