@@ -1666,6 +1666,7 @@ EOF
 keepalive 10 120
 cipher AES-256-GCM
 tls-version-min 1.2
+tmp-dir /dev/shm
 user nobody
 group $group_name
 persist-key
