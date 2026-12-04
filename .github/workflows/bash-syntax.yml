@@ -308,3 +308,66 @@ jobs:
 
           print("Authentication, lockout, one-time auth markers and per-client session limits passed.")
           PY
+      - name: Test generated client profile contents
+        run: |
+          python3 - <<'PY'
+          import pathlib
+          import re
+          import shlex
+          import subprocess
+          import tempfile
+
+          source = pathlib.Path("openvpn-install.sh").read_text()
+
+          def extract_function(name):
+              match = re.search(rf"(?ms)^{name}\(\) \{{.*?^\}}", source)
+              if not match:
+                  raise SystemExit(f"Could not extract {name}()")
+              return match.group()
+
+          with tempfile.TemporaryDirectory() as tmp:
+              base = pathlib.Path(tmp) / "server"
+              export_dir = base / "export"
+              (base / "easy-rsa/pki/issued").mkdir(parents=True)
+              (base / "easy-rsa/pki/private").mkdir(parents=True)
+              export_dir.mkdir(parents=True)
+              (base / "easy-rsa/pki/ca.crt").write_text("-----BEGIN CERTIFICATE-----\nCA\n-----END CERTIFICATE-----\n")
+              (base / "easy-rsa/pki/issued/demo.crt").write_text("-----BEGIN CERTIFICATE-----\nCLIENT\n-----END CERTIFICATE-----\n")
+              (base / "easy-rsa/pki/private/demo.key").write_text("-----BEGIN PRIVATE KEY-----\nKEY\n-----END PRIVATE KEY-----\n")
+              (base / "tc.key").write_text("-----BEGIN OpenVPN Static key V1-----\nTLS\n")
+              (base / "client-common-udp.txt").write_text("client\ndev tun\nproto udp\nremote vpn.example.net 1194\n")
+              (base / "client-common-tcp.txt").write_text("client\ndev tun\nproto tcp-client\nremote vpn.example.net 1194\n")
+              (base / "server-tcp.conf").touch()
+
+              profile_fn = extract_function("write_client_profile").replace("/etc/openvpn/server", str(base))
+              new_client_fn = extract_function("new_client").replace("/etc/openvpn/server", str(base))
+              harness = f'''
+              client=demo
+              export_dir={shlex.quote(str(export_dir) + "/")}
+              export_to_home_dir=0
+              get_export_dir() {{ mkdir -p "$export_dir"; }}
+              ensure_dual_client_templates() {{ return 0; }}
+              client_auth_enabled() {{ return 0; }}
+              {profile_fn}
+              {new_client_fn}
+              new_client
+              grep -qx "proto udp" "$export_dir/demo-udp.ovpn"
+              grep -qx "proto tcp-client" "$export_dir/demo-tcp.ovpn"
+              ! grep -q "^proto tcp-client$" "$export_dir/demo-udp.ovpn"
+              ! grep -q "^proto udp$" "$export_dir/demo-tcp.ovpn"
+              grep -qx "auth-user-pass" "$export_dir/demo-udp.ovpn"
+              grep -qx "auth-user-pass" "$export_dir/demo-tcp.ovpn"
+              ! grep -q "<connection>" "$export_dir/demo-udp.ovpn"
+              ! grep -q "<connection>" "$export_dir/demo-tcp.ovpn"
+              [[ "$(stat -c %a "$export_dir/demo-udp.ovpn")" == 600 ]]
+              [[ "$(stat -c %a "$export_dir/demo-tcp.ovpn")" == 600 ]]
+              rm -f {shlex.quote(str(base / "server-tcp.conf"))}
+              printf "%s\\n" "client" "proto udp" "remote vpn.example.net 1194" > {shlex.quote(str(base / "client-common.txt"))}
+              new_client
+              grep -qx "proto udp" "$export_dir/demo.ovpn"
+              [[ "$(stat -c %a "$export_dir/demo.ovpn")" == 600 ]]
+              '''
+              subprocess.run(["bash", "-e", "-c", harness], check=True)
+
+          print("UDP, TCP and single-protocol client profile generation passed.")
+          PY
