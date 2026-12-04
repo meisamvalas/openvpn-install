@@ -948,7 +948,7 @@ disable_limitnproc() {
 			[ "$instance" != "server-tcp" ] || [ -f /etc/openvpn/server/server-tcp.conf ] || continue
 			local dropin_dir="/etc/systemd/system/${unit_prefix}${instance}.service.d"
 			mkdir -p "$dropin_dir" || return 1
-			printf '[Service]\\nLimitNPROC=infinity\\n' > "$dropin_dir/disable-limitnproc.conf" || return 1
+			printf '[Service]\nLimitNPROC=infinity\n' > "$dropin_dir/disable-limitnproc.conf" || return 1
 		done
 		systemctl daemon-reload || return 1
 	fi
