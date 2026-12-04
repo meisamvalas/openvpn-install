@@ -19,6 +19,16 @@ command -v python3 >/dev/null || { echo "Python 3 is required." >&2; exit 1; }
 python3 -c 'import sys; raise SystemExit(0 if sys.version_info >= (3,10) else 1)' || { echo "Python 3.10+ is required." >&2; exit 1; }
 for cmd in curl ss openssl; do command -v "$cmd" >/dev/null || { echo "Required command missing: $cmd" >&2; exit 1; }; done
 
+if ! command -v sudo >/dev/null 2>&1 || ! command -v visudo >/dev/null 2>&1; then
+  . /etc/os-release
+  case "${ID:-}" in
+    ubuntu|debian) apt-get update && apt-get install -y sudo ;;
+    fedora|rhel|centos|rocky|almalinux|amzn) dnf install -y sudo || yum install -y sudo ;;
+    opensuse*|sles) zypper --non-interactive install sudo ;;
+    *) echo "Install sudo/visudo before installing MCP." >&2; exit 1 ;;
+  esac
+fi
+
 if ss -ltnH 'sport = :80' 2>/dev/null | grep -q .; then
   echo "TCP port 80 is already in use. The IP certificate HTTP-01 challenge needs this port." >&2
   echo "No existing web service will be stopped or reconfigured by this installer." >&2
