@@ -9,9 +9,9 @@ assignees: ''
 
 **任务列表**
 
-- [ ] 我已阅读[自述文件](https://github.com/hwdsl2/openvpn-install/blob/master/README-zh.md)
-- [ ] 我已按照说明[配置 VPN 客户端](https://github.com/hwdsl2/openvpn-install/blob/master/docs/clients-zh.md)
-- [ ] 我搜索了已有的 [Issues](https://github.com/hwdsl2/openvpn-install/issues?q=is%3Aissue)
+- [ ] 我已阅读[自述文件](https://github.com/meisamvalas/openvpn-install/blob/feature/personal-openvpn-manager/README.md)
+- [ ] 我已按照说明[配置 VPN 客户端](https://github.com/meisamvalas/openvpn-install/blob/feature/personal-openvpn-manager/docs/clients-zh.md)
+- [ ] 我搜索了已有的 [Issues](https://github.com/meisamvalas/openvpn-install/issues)
 - [ ] 这个 bug 是关于 VPN 安装脚本，而不是 OpenVPN 本身
 
 <!---
