@@ -9,8 +9,8 @@ assignees: ''
 
 **Checklist**
 
-- [ ] I searched existing [Issues](https://github.com/hwdsl2/openvpn-install/issues?q=is%3Aissue), and did not find a similar enhancement request
-- [ ] I read the [README](https://github.com/hwdsl2/openvpn-install/blob/master/README.md)
+- [ ] I searched existing [Issues](https://github.com/meisamvalas/openvpn-install/issues), and did not find a similar enhancement request
+- [ ] I read the [README](https://github.com/meisamvalas/openvpn-install/blob/feature/personal-openvpn-manager/README.md)
 - [ ] This enhancement request is about the VPN setup script, and not OpenVPN itself
 
 **Describe the enhancement request**
