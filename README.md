@@ -18,7 +18,7 @@ An independently maintained, interactive OpenVPN server installer and management
 - Configurable password minimum length and failed-login lockout policy
 - Per-client simultaneous connection limits
 - Server configuration inspection and OpenVPN uninstall with confirmation
-- Preservation of existing sysctl configuration and `/etc/rc.local` contents during installation/removal
+- Preservation of existing sysctl configuration, `/etc/rc.local` contents and pre-existing firewalld rules during installation/removal
 
 ## Supported systems
 
@@ -112,7 +112,7 @@ Open the selected VPN port in both the VPS/provider firewall and the host firewa
 
 Dual mode uses separate tunnel interfaces and IPv4 client subnets: UDP uses `tun0` / `10.8.0.0/24`, while TCP uses `tun1` / `10.9.0.0/24` by default. You can choose other non-overlapping private subnets during installation.
 
-The installer enables IP forwarding and configures host firewall/NAT rules. It records and restores the previous forwarding and TCP-tuning values, backs up pre-existing managed sysctl files and preserves the original `/etc/rc.local` file when applicable. It does not intentionally disable unrelated GRE, Backhaul, WireGuard, IPsec or container networking. Still review routing/NAT policy before combining this setup with custom tunnels, policy routing, containers or other VPN software.
+The installer enables IP forwarding and configures host firewall/NAT rules. It tracks only firewalld rules it adds, records and restores the previous forwarding and TCP-tuning values, backs up pre-existing managed sysctl files and preserves the original `/etc/rc.local` file when applicable. It does not intentionally disable unrelated GRE, Backhaul, WireGuard, IPsec or container networking. Still review routing/NAT policy before combining this setup with custom tunnels, policy routing, containers or other VPN software.
 
 ## Validation
 
@@ -130,7 +130,7 @@ CI checks do not replace a real installation test on a disposable VM/VPS. Test i
 
 - Run the installer only on systems you administer.
 - Read the final summary before confirming installation.
-- Use unique, strong passwords if username/password authentication is enabled.
+- Use unique, strong passwords if username/password authentication is enabled; authentication credential temporary files are directed to `/dev/shm`.
 - Treat generated client profiles and private keys as secrets; transfer them securely and use restrictive file permissions.
 - Revoke a client immediately if its profile or private key is exposed.
 - Back up the OpenVPN PKI and configuration securely before significant changes.
