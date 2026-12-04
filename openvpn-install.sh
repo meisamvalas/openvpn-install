@@ -2641,9 +2641,8 @@ if [[ ! -e "$OVPN_CONF" ]]; then
 	finish_setup
 	printf "\nPress Enter to open the management menu..."
 	read -r _
-	exec bash "$0"
-else
-	while true; do
+fi
+while true; do
 		select_menu_option
 		case "$option" in
 			1)
@@ -2707,7 +2706,6 @@ else
 			;;
 		esac
 	done
-fi
 }
 
 ## Defer setup until we have the complete script
