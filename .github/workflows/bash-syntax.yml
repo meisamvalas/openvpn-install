@@ -184,6 +184,7 @@ jobs:
           SS_UDP='UNCONN 0 0 0.0.0.0:5353 0.0.0.0:*'
           SS_TCP='LISTEN 0 128 0.0.0.0:1194 0.0.0.0:*'
           ! port_is_available
+          mkdir -p "$TEST_SERVER_DIR"
           FW_EXISTING_PORTS=("runtime:1194/udp")
           FW_ADDED_PORTS=()
           firewall-cmd() {
